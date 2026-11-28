@@ -110,29 +110,30 @@ router.get('/dashboard', async (req, res) => {
     const websiteFilterS = _wfS.clause;
     const websiteParamsS = _wfS.params;
 
-    // Run all stat queries in parallel
-    const [activeRow, pvRow, avgRow, webStatsRow, domainsRow, pagesRow, tgRow,
-           vpsCountRow, vpsAttachedRow, flaggedRow, downRow, capturesTodayRow,
-           deploysTodayRow, sessionsTodayRow, loginHitsRow, exitHitsRow,
-           topCountriesRows, recentCapturesRows, botsBlockedRow] = await Promise.all([
-      // Active sessions now
-      db.get(`SELECT COUNT(*) as count FROM sessions WHERE is_active = 1 ${websiteFilter}`, websiteParams),
+    // Run consolidated stat queries in parallel (reduces Supabase RPC fan-out)
+    const [sessionCountsRow, pvRow, avgRow, webStatsRow, pagesRow,
+           vpsCountRow, domainStatsRow, feedTodayRow, loginHitsRow, exitHitsRow,
+           topCountriesRows, recentCapturesRows] = await Promise.all([
+      // Active sessions now + sessions started today (for funnel)
+      db.get(
+        `SELECT COUNT(CASE WHEN is_active = 1 THEN 1 END) as active,
+                COUNT(CASE WHEN started_at >= CURRENT_DATE THEN 1 END) as today
+         FROM sessions WHERE 1=1 ${websiteFilter}`,
+        websiteParams
+      ),
       // Page views in range
       db.get(`SELECT COUNT(*) as count FROM page_views WHERE 1=1 ${dateFilterPV.clause} ${websiteFilter}`, [...dateFilterPV.params, ...websiteParams]),
       // Avg session duration
       db.get(`SELECT AVG((julianday(COALESCE(last_activity, started_at)) - julianday(started_at)) * 86400) as avg_seconds FROM sessions WHERE 1=1 ${dateFilterSessions.clause} ${websiteFilter}`, [...dateFilterSessions.params, ...websiteParams]),
-      // Website breakdown: total / live / offline — scoped by owner_id.
+      // Website breakdown: total / live / offline / custom domains / tg bots / attached VPSes
       db.get(
         `SELECT COUNT(*) as total,
                 COUNT(CASE WHEN is_active = 1 THEN 1 END) as live,
-                COUNT(CASE WHEN is_active = 0 THEN 1 END) as offline
+                COUNT(CASE WHEN is_active = 0 THEN 1 END) as offline,
+                COUNT(CASE WHEN domain_active = 1 AND domain IS NOT NULL AND domain != '' THEN 1 END) as active_domains,
+                COUNT(CASE WHEN tg_bot_active = 1 THEN 1 END) as tg_bots,
+                COUNT(DISTINCT vps_id) as attached_vpses
          FROM websites WHERE 1=1 ${ownerScope.clause}`,
-        ownerScope.params
-      ),
-      // Active custom domains (primary domain routing enabled)
-      db.get(
-        `SELECT COUNT(*) as count FROM websites
-         WHERE domain_active = 1 AND domain IS NOT NULL AND domain != '' ${ownerScope.clause}`,
         ownerScope.params
       ),
       // Total demo pages — scoped via websites.owner_id.
@@ -141,37 +142,24 @@ router.get('/dashboard', async (req, res) => {
          WHERE website_id IN (SELECT id FROM websites WHERE 1=1 ${ownerScope.clause})`,
         ownerScope.params
       ),
-      // Telegram bots configured and active
-      db.get(
-        `SELECT COUNT(*) as count FROM websites WHERE tg_bot_active = 1 ${ownerScope.clause}`,
-        ownerScope.params
-      ),
       // VPS registered
       db.get(`SELECT COUNT(*) as count FROM vpses WHERE 1=1 ${ownerScope.clause}`, ownerScope.params),
-      // VPSes with websites attached
+      // Domain health breakdown: flagged + down
       db.get(
-        `SELECT COUNT(DISTINCT vps_id) as count FROM websites
-         WHERE vps_id IS NOT NULL ${ownerScope.clause}`,
+        `SELECT COUNT(CASE WHEN flagged = 1 THEN 1 END) as flagged,
+                COUNT(CASE WHEN uptime_ok = 0 THEN 1 END) as down
+         FROM domains WHERE 1=1 ${ownerScope.clause}`,
         ownerScope.params
       ),
-      // Flagged domains (needing action)
-      db.get(`SELECT COUNT(*) as count FROM domains WHERE flagged = 1 ${ownerScope.clause}`, ownerScope.params),
-      // Domains marked down by uptime monitor
-      db.get(`SELECT COUNT(*) as count FROM domains WHERE uptime_ok = 0 ${ownerScope.clause}`, ownerScope.params),
-      // Captures today
+      // Activity feed counts today: captures / deploys / bots blocked
       db.get(
-        `SELECT COUNT(*) as count FROM activity_feed
-         WHERE type = 'formdata' AND timestamp >= CURRENT_DATE ${ownerScope.clause}`,
+        `SELECT COUNT(CASE WHEN type = 'formdata' THEN 1 END) as captures,
+                COUNT(CASE WHEN type IN ('deploy','deploy_success','deploy_failed','vps') THEN 1 END) as deploys,
+                COUNT(CASE WHEN type IN ('bot_blocked','antibot_block','ip_ban') THEN 1 END) as bots_blocked
+         FROM activity_feed
+         WHERE timestamp >= CURRENT_DATE ${ownerScope.clause}`,
         ownerScope.params
       ),
-      // Deploys today
-      db.get(
-        `SELECT COUNT(*) as count FROM activity_feed
-         WHERE type IN ('deploy','deploy_success','deploy_failed','vps') AND timestamp >= CURRENT_DATE ${ownerScope.clause}`,
-        ownerScope.params
-      ),
-      // Sessions today (for funnel)
-      db.get(`SELECT COUNT(*) as count FROM sessions WHERE started_at >= CURRENT_DATE ${websiteFilter}`, websiteParams),
       // Reached login (for funnel)
       db.get(
         `SELECT COUNT(DISTINCT s.id) as count FROM sessions s
@@ -207,34 +195,28 @@ router.get('/dashboard', async (req, res) => {
          ORDER BY af.timestamp DESC LIMIT 5`,
         afOwnerScope.params
       ),
-      // Bots blocked today (from activity feed if logged)
-      db.get(
-        `SELECT COUNT(*) as count FROM activity_feed
-         WHERE type IN ('bot_blocked','antibot_block','ip_ban') AND timestamp >= CURRENT_DATE ${ownerScope.clause}`,
-        ownerScope.params
-      ),
     ]);
 
-    const activeSessions      = activeRow    ? activeRow.count      : 0;
-    const pageViewsToday      = pvRow        ? pvRow.count          : 0;
-    const avgDuration         = avgRow       ? (avgRow.avg_seconds  || 0) : 0;
-    const totalWebsites       = webStatsRow  ? webStatsRow.total    : 0;
-    const liveWebsites        = webStatsRow  ? webStatsRow.live     : 0;
-    const offlineWebsites     = webStatsRow  ? webStatsRow.offline  : 0;
-    const activeCustomDomains = domainsRow   ? domainsRow.count     : 0;
-    const totalDemoPages      = pagesRow     ? pagesRow.count       : 0;
-    const tgBotsCount         = tgRow        ? tgRow.count          : 0;
+    const activeSessions      = sessionCountsRow ? (sessionCountsRow.active || 0)         : 0;
+    const pageViewsToday      = pvRow            ? (pvRow.count || 0)                     : 0;
+    const avgDuration         = avgRow           ? (avgRow.avg_seconds || 0)              : 0;
+    const totalWebsites       = webStatsRow      ? (webStatsRow.total || 0)               : 0;
+    const liveWebsites        = webStatsRow      ? (webStatsRow.live || 0)                : 0;
+    const offlineWebsites     = webStatsRow      ? (webStatsRow.offline || 0)             : 0;
+    const activeCustomDomains = webStatsRow      ? (webStatsRow.active_domains || 0)      : 0;
+    const totalDemoPages      = pagesRow         ? (pagesRow.count || 0)                  : 0;
+    const tgBotsCount         = webStatsRow      ? (webStatsRow.tg_bots || 0)             : 0;
     const activeWebsites      = liveWebsites;
-    const totalVpses          = vpsCountRow    ? vpsCountRow.count    : 0;
-    const attachedVpses       = vpsAttachedRow ? vpsAttachedRow.count : 0;
-    const flaggedDomains      = flaggedRow     ? flaggedRow.count     : 0;
-    const downDomains         = downRow        ? downRow.count        : 0;
-    const capturesToday       = capturesTodayRow ? capturesTodayRow.count : 0;
-    const deploysToday        = deploysTodayRow  ? deploysTodayRow.count  : 0;
-    const sessionsToday       = sessionsTodayRow ? sessionsTodayRow.count : 0;
-    const loginHitsToday      = loginHitsRow     ? loginHitsRow.count     : 0;
-    const exitHitsToday       = exitHitsRow      ? exitHitsRow.count      : 0;
-    const botsBlockedToday    = botsBlockedRow   ? botsBlockedRow.count   : 0;
+    const totalVpses          = vpsCountRow      ? (vpsCountRow.count || 0)               : 0;
+    const attachedVpses       = webStatsRow      ? (webStatsRow.attached_vpses || 0)      : 0;
+    const flaggedDomains      = domainStatsRow   ? (domainStatsRow.flagged || 0)          : 0;
+    const downDomains         = domainStatsRow   ? (domainStatsRow.down || 0)             : 0;
+    const capturesToday       = feedTodayRow     ? (feedTodayRow.captures || 0)           : 0;
+    const deploysToday        = feedTodayRow     ? (feedTodayRow.deploys || 0)            : 0;
+    const sessionsToday       = sessionCountsRow ? (sessionCountsRow.today || 0)          : 0;
+    const loginHitsToday      = loginHitsRow     ? (loginHitsRow.count || 0)              : 0;
+    const exitHitsToday       = exitHitsRow      ? (exitHitsRow.count || 0)               : 0;
+    const botsBlockedToday    = feedTodayRow     ? (feedTodayRow.bots_blocked || 0)       : 0;
 
     const topCountries = (topCountriesRows || []).map(r => ({
       country: r.country, count: r.count || 0
@@ -256,30 +238,58 @@ router.get('/dashboard', async (req, res) => {
     });
 
     const isDaily = range === '7d' || range === '30d' || range === '90d' || range === 'custom';
+    const feedScope = scopeSqlClause(req, 'owner_id');
+    const sessScope = scopeByWebsite(req, 's.website_id');
+
+    const [chartRows, topPages, activityFeed, recentSessions] = await Promise.all([
+      isDaily
+        ? db.all(`
+            SELECT strftime('%Y-%m-%d', started_at) as date_str, COUNT(*) as count
+            FROM sessions
+            WHERE 1=1 ${dateFilterSessions.clause} ${websiteFilter}
+            GROUP BY date_str
+            ORDER BY date_str ASC
+          `, [...dateFilterSessions.params, ...websiteParams])
+        : db.all(`
+            SELECT strftime('%H', started_at) as hour, COUNT(*) as sessions
+            FROM sessions
+            WHERE started_at >= datetime('now', '-24 hours') ${websiteFilter}
+            GROUP BY hour
+            ORDER BY hour ASC
+          `, websiteParams),
+      db.all(`
+        SELECT page_url as page, COUNT(*) as count
+        FROM page_views
+        WHERE 1=1 ${dateFilterPV.clause} ${websiteFilter}
+        GROUP BY page_url
+        ORDER BY count DESC
+        LIMIT 5
+      `, [...dateFilterPV.params, ...websiteParams]),
+      db.all(`
+        SELECT id, type, icon, message, timestamp
+        FROM activity_feed
+        WHERE 1=1${feedScope.clause}
+        ORDER BY timestamp DESC
+        LIMIT 15
+      `, feedScope.params),
+      db.all(`
+        SELECT s.*, w.name as website_name
+        FROM sessions s
+        LEFT JOIN websites w ON s.website_id = w.id
+        WHERE 1=1${sessScope.clause}
+        ORDER BY s.last_activity DESC
+        LIMIT 5
+      `, sessScope.params),
+    ]);
+
     let sessionsChart = [];
-
     if (isDaily) {
-      const timelineData = await db.all(`
-        SELECT strftime('%Y-%m-%d', started_at) as date_str, COUNT(*) as count
-        FROM sessions
-        WHERE 1=1 ${dateFilterSessions.clause} ${websiteFilter}
-        GROUP BY date_str
-        ORDER BY date_str ASC
-      `, [...dateFilterSessions.params, ...websiteParams]);
-
-      sessionsChart = timelineData.map(d => {
+      sessionsChart = (chartRows || []).map(d => {
         const label = d.date_str ? d.date_str.slice(5) : '';
         return { label, value: d.count || 0 };
       });
     } else {
-      const hourlyData = await db.all(`
-        SELECT strftime('%H', started_at) as hour, COUNT(*) as sessions
-        FROM sessions
-        WHERE started_at >= datetime('now', '-24 hours') ${websiteFilter}
-        GROUP BY hour
-        ORDER BY hour ASC
-      `, websiteParams);
-
+      const hourlyData = chartRows || [];
       for (let h = 0; h < 24; h++) {
         const hourStr = h.toString().padStart(2, '0');
         const found = hourlyData.find(d => d.hour === hourStr);
@@ -289,36 +299,6 @@ router.get('/dashboard', async (req, res) => {
         });
       }
     }
-
-    const topPages = await db.all(`
-      SELECT page_url as page, COUNT(*) as count
-      FROM page_views
-      WHERE 1=1 ${dateFilterPV.clause} ${websiteFilter}
-      GROUP BY page_url
-      ORDER BY count DESC
-      LIMIT 5
-    `, [...dateFilterPV.params, ...websiteParams]);
-
-    // Scope activity feed and recent sessions by the effective caller.
-    // (scopeSqlClause / scopeByWebsite are already required at the top of this handler.)
-    const feedScope = scopeSqlClause(req, 'owner_id');
-    const activityFeed = await db.all(`
-      SELECT id, type, icon, message, timestamp
-      FROM activity_feed
-      WHERE 1=1${feedScope.clause}
-      ORDER BY timestamp DESC
-      LIMIT 15
-    `, feedScope.params);
-
-    const sessScope = scopeByWebsite(req, 's.website_id');
-    const recentSessions = await db.all(`
-      SELECT s.*, w.name as website_name
-      FROM sessions s
-      LEFT JOIN websites w ON s.website_id = w.id
-      WHERE 1=1${sessScope.clause}
-      ORDER BY s.last_activity DESC
-      LIMIT 5
-    `, sessScope.params);
 
     res.json({
       stats: {

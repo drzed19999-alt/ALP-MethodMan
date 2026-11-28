@@ -178,36 +178,113 @@ function createSupabaseAdapter() {
     return pg;
   }
 
+  // Limit concurrent Supabase PostgREST RPCs so large Promise.all() bursts
+  // don't saturate Node/undici keep-alive sockets or trigger edge resets.
+  const MAX_CONCURRENT_RPCS = 6;
+  let activeRpcs = 0;
+  const rpcQueue = [];
+
+  function withRpcSlot(fn) {
+    return new Promise((resolve, reject) => {
+      const run = async () => {
+        activeRpcs++;
+        try {
+          resolve(await fn());
+        } catch (err) {
+          reject(err);
+        } finally {
+          activeRpcs--;
+          if (rpcQueue.length > 0) {
+            const next = rpcQueue.shift();
+            next();
+          }
+        }
+      };
+      if (activeRpcs < MAX_CONCURRENT_RPCS) run();
+      else rpcQueue.push(run);
+    });
+  }
+
+  function isTransientRpcError(err) {
+    if (!err) return false;
+    const text = `${err.message || ''} ${err.details || ''} ${err.hint || ''} ${err.code || ''}`.toLowerCase();
+    return (
+      text.includes('fetch failed') ||
+      text.includes('econnreset') ||
+      text.includes('etimedout') ||
+      text.includes('eai_again') ||
+      text.includes('enotfound') ||
+      text.includes('und_err_') ||
+      text.includes('socket hang up') ||
+      text.includes('bad gateway') ||
+      text.includes('service unavailable') ||
+      text.includes('gateway timeout') ||
+      /\b50[234]\b/.test(text)
+    );
+  }
+
+  function formatRpcError(prefix, error, pgSql) {
+    const extra = error && error.details && error.details !== error.message
+      ? ` (${error.details})`
+      : '';
+    return new Error(`${prefix}: ${error.message}${extra}\nSQL: ${pgSql}`);
+  }
+
+  async function callRpc(fnName, payload, { retryable = false } = {}) {
+    const maxAttempts = retryable ? 3 : 1;
+    let lastError = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const result = await withRpcSlot(() => supabase.rpc(fnName, payload));
+        if (!result.error) return result;
+        lastError = result.error;
+        if (!retryable || attempt === maxAttempts || !isTransientRpcError(result.error)) {
+          return result;
+        }
+      } catch (err) {
+        lastError = err;
+        if (!retryable || attempt === maxAttempts || !isTransientRpcError(err)) {
+          throw err;
+        }
+      }
+      const delayMs = (attempt === 1 ? 250 : 750) + Math.floor(Math.random() * 120);
+      await new Promise(r => setTimeout(r, delayMs));
+    }
+
+    return { data: null, error: lastError };
+  }
+
   return {
     type: 'supabase',
 
     async get(sql, params = []) {
       const pgSql = convertSyntax(convertPlaceholders(sql));
-      const { data, error } = await supabase.rpc('exec_sql', {
+      const { data, error } = await callRpc('exec_sql', {
         query: pgSql,
         params: params
-      });
-      if (error) throw new Error(`Supabase query error: ${error.message}\nSQL: ${pgSql}`);
+      }, { retryable: true });
+      if (error) throw formatRpcError('Supabase query error', error, pgSql);
       return (data && data.length > 0) ? data[0] : null;
     },
 
     async all(sql, params = []) {
       const pgSql = convertSyntax(convertPlaceholders(sql));
-      const { data, error } = await supabase.rpc('exec_sql', {
+      const { data, error } = await callRpc('exec_sql', {
         query: pgSql,
         params: params
-      });
-      if (error) throw new Error(`Supabase query error: ${error.message}\nSQL: ${pgSql}`);
+      }, { retryable: true });
+      if (error) throw formatRpcError('Supabase query error', error, pgSql);
       return data || [];
     },
 
     async run(sql, params = []) {
       const pgSql = convertSyntax(convertPlaceholders(sql));
-      const { data, error } = await supabase.rpc('exec_sql_mutate', {
+      const { data, error } = await callRpc('exec_sql_mutate', {
         query: pgSql,
         params: params
-      });
-      if (error) throw new Error(`Supabase query error: ${error.message}\nSQL: ${pgSql}`);
+      }, { retryable: false });
+      if (error) throw formatRpcError('Supabase query error', error, pgSql);
       // Extract changes count and last ID from response
       const result = data && data[0] ? data[0] : {};
       return {
@@ -218,11 +295,11 @@ function createSupabaseAdapter() {
 
     async exec(sql) {
       const pgSql = convertSyntax(sql);
-      const { error } = await supabase.rpc('exec_sql_mutate', {
+      const { error } = await callRpc('exec_sql_mutate', {
         query: pgSql,
         params: []
-      });
-      if (error) throw new Error(`Supabase exec error: ${error.message}\nSQL: ${pgSql}`);
+      }, { retryable: false });
+      if (error) throw formatRpcError('Supabase exec error', error, pgSql);
     },
 
     async transaction(fn) {

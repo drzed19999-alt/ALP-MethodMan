@@ -322,16 +322,28 @@ async function runHourlyDigest(io) {
          AND (event IS NULL OR event <> 'digest')
          AND created_at < ?
        GROUP BY owner_id, category
-       HAVING cnt >= 3`,
+       HAVING COUNT(*) >= 3`,
       [cutoff]
     );
     for (const r of rows) {
       // Mark all included rows as read so they don't get digested again
-      await db.run(
-        `UPDATE notifications SET is_read = 1
-          WHERE owner_id = ? AND category = ? AND severity = 'low' AND created_at < ?`,
-        [r.owner_id, r.category, cutoff]
-      );
+      if (r.owner_id == null) {
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+            WHERE owner_id IS NULL AND category = ? AND severity = 'low'
+              AND is_read = 0 AND (event IS NULL OR event <> 'digest')
+              AND created_at < ?`,
+          [r.category, cutoff]
+        );
+      } else {
+        await db.run(
+          `UPDATE notifications SET is_read = 1
+            WHERE owner_id = ? AND category = ? AND severity = 'low'
+              AND is_read = 0 AND (event IS NULL OR event <> 'digest')
+              AND created_at < ?`,
+          [r.owner_id, r.category, cutoff]
+        );
+      }
       await createNotification(io || _io, r.owner_id, {
         type: 'info', event: 'digest',
         category: r.category, severity: 'normal',

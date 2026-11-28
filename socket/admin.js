@@ -1,4 +1,4 @@
-const { getAdapter } = require('../database/adapter');
+const { getAdapter, getAdapterType } = require('../database/adapter');
 const redirectService = require('../services/redirect');
 const { writeAudit } = require('../services/audit');
 const { createNotification } = require('../services/notification');
@@ -249,28 +249,36 @@ function setupAdminNamespace(io, adminNsp) {
 function _startStatsEmitter(io, adminNsp) {
   if (statsInterval) clearInterval(statsInterval);
 
+  let statsInFlight = false;
+  const intervalMs = getAdapterType() === 'supabase' ? 10000 : 5000;
+
   statsInterval = setInterval(async () => {
-    if (adminNsp.sockets.size === 0) return;
-    const connectedUserIds = new Set();
-    let anyGod = false;
-    for (const [, s] of adminNsp.sockets) {
-      if (s.user && s.user.id) connectedUserIds.add(s.user.id);
-      if (s.user && s.user.role === 'god') anyGod = true;
+    if (statsInFlight || adminNsp.sockets.size === 0) return;
+    statsInFlight = true;
+    try {
+      const connectedUserIds = new Set();
+      let anyGod = false;
+      for (const [, s] of adminNsp.sockets) {
+        if (s.user && s.user.id) connectedUserIds.add(s.user.id);
+        if (s.user && s.user.role === 'god') anyGod = true;
+      }
+      // God — unrestricted panel-wide view (only sent if a god is online).
+      if (anyGod) {
+        const stats = await _getLiveStats(io, null);
+        adminNsp.to('god').emit('admin:stats', stats);
+      }
+      // Per non-god user — scoped stats delivered to their own room.
+      for (const uid of connectedUserIds) {
+        // Skip if this user is god (already covered above).
+        const anySocket = [...adminNsp.sockets.values()].find(s => s.user && s.user.id === uid);
+        if (anySocket && anySocket.user.role === 'god') continue;
+        const stats = await _getLiveStats(io, uid);
+        adminNsp.to(`user:${uid}`).emit('admin:stats', stats);
+      }
+    } finally {
+      statsInFlight = false;
     }
-    // God — unrestricted panel-wide view (only sent if a god is online).
-    if (anyGod) {
-      const stats = await _getLiveStats(io, null);
-      adminNsp.to('god').emit('admin:stats', stats);
-    }
-    // Per non-god user — scoped stats delivered to their own room.
-    for (const uid of connectedUserIds) {
-      // Skip if this user is god (already covered above).
-      const anySocket = [...adminNsp.sockets.values()].find(s => s.user && s.user.id === uid);
-      if (anySocket && anySocket.user.role === 'god') continue;
-      const stats = await _getLiveStats(io, uid);
-      adminNsp.to(`user:${uid}`).emit('admin:stats', stats);
-    }
-  }, 5000);
+  }, intervalMs);
 
   if (statsInterval.unref) statsInterval.unref();
 }
@@ -293,13 +301,17 @@ async function _getLiveStats(io, effectiveUserId = null) {
     const activityScope = scoped ? ` AND owner_id = ?` : '';
 
     const [
-      activeRow,
+      sessionCountsRow,
       sessionsByWebsite,
-      todaySessionsRow,
       todayPageViewsRow,
       recentActivity
     ] = await Promise.all([
-      db.get(`SELECT COUNT(*) as count FROM sessions WHERE is_active = 1${sub}`, p),
+      db.get(
+        `SELECT COUNT(CASE WHEN is_active = 1 THEN 1 END) as active_count,
+                COUNT(CASE WHEN started_at >= ? THEN 1 END) as today_count
+         FROM sessions WHERE (is_active = 1 OR started_at >= ?)${sub}`,
+        [todayISO, todayISO, ...p]
+      ),
       db.all(`
         SELECT w.name as websiteName, w.id as websiteId, COUNT(s.id) as count
         FROM sessions s
@@ -307,7 +319,6 @@ async function _getLiveStats(io, effectiveUserId = null) {
         WHERE s.is_active = 1${scoped ? ' AND w.owner_id = ?' : ''}
         GROUP BY w.id, w.name
       `, p),
-      db.get(`SELECT COUNT(*) as count FROM sessions WHERE started_at >= ?${sub}`, [todayISO, ...p]),
       db.get(`SELECT COUNT(*) as count FROM page_views WHERE timestamp >= ?${sub}`, [todayISO, ...p]),
       db.all(`SELECT * FROM activity_feed WHERE 1=1${activityScope} ORDER BY timestamp DESC LIMIT 5`, p)
     ]);
@@ -316,9 +327,9 @@ async function _getLiveStats(io, effectiveUserId = null) {
     const adminNsp = io.of('/admin');
 
     return {
-      activeSessions: activeRow?.count || 0,
+      activeSessions: sessionCountsRow?.active_count || 0,
       sessionsByWebsite: sessionsByWebsite || [],
-      todaySessions: todaySessionsRow?.count || 0,
+      todaySessions: sessionCountsRow?.today_count || 0,
       todayPageViews: todayPageViewsRow?.count || 0,
       trackerConnections: trackerNsp.sockets.size,
       adminConnections: adminNsp.sockets.size,
