@@ -338,7 +338,7 @@ router.post('/:id/redirect', requireAction('sessions', 'redirect'), async (req, 
     // the visitor is on slug-based routes (/demo/<slug>/<page>), so no stripping.
     // X-Forwarded-Host is the real public hostname when behind nginx/proxy.
     const panelHost = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase().split(',')[0].trim();
-    console.log(`[HTTP redirect] sessionId=${sessionId} target=${target_url} panelHost=${panelHost}`);
+    console.log(`[HTTP redirect] sessionId=${sessionId} target=${target_url} panelHost=${panelHost} x-fwd-host=${req.get('x-forwarded-host')} host=${req.get('host')}`);
     if (io) {
       await redirectService.executeRedirect(io, sessionId, target_url, req.user.id, { panelHost });
     } else {
