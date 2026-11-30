@@ -295,10 +295,18 @@ const deployRoute = require('./deploy');
 const domainSessions = deployRoute._sessions || (deployRoute._sessions = new Map());
 const { EventEmitter } = require('events');
 
-function _createScanSession() {
-  const id = `domain_scan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+function _createDomainSession(type = 'domain_scan', ownerId = null) {
+  const id = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const emitter = new EventEmitter();
-  const session = { id, type: 'domain_scan', status: 'running', startedAt: Date.now(), emitter, logs: [] };
+  const session = {
+    id,
+    type,
+    ownerId: ownerId != null ? Number(ownerId) : null,
+    status: 'running',
+    startedAt: Date.now(),
+    emitter,
+    logs: [],
+  };
   domainSessions.set(id, session);
   setTimeout(() => domainSessions.delete(id), 10 * 60 * 1000);
   return session;
@@ -306,7 +314,7 @@ function _createScanSession() {
 function _scanEmit(s, evt) { s.logs.push(evt); s.emitter.emit('e', evt); }
 
 router.post('/health-scan', requireAction('domains', 'health-scan'), async (req, res) => {
-  const session = _createScanSession();
+  const session = _createDomainSession('domain_scan', req.user?.id);
   // Capture the scope at request time — the async worker below runs after
   // res.json has returned, so req.effectiveUserId must be snapshotted here.
   const scope = scopeSqlClause(req, 'owner_id');
@@ -536,10 +544,54 @@ router.delete('/:id', requireAction('domains', 'delete'), _guardDomainId, async 
     // (e.g. token lacks Zone-Delete). `warnings` reserved for unexpected errors.
     const db = getAdapter();
     const domRow = await db.get('SELECT domain, owner_id FROM domains WHERE id = ?', [req.params.id]);
-    const { notices, warnings } = await deleteDomain(req.params.id);
-    await writeAudit(req, `Deleted domain: ${domRow?.domain || req.params.id}`, 'domain', { domain_id: req.params.id, domain: domRow?.domain });
+    if (!domRow) return res.status(404).json({ error: 'Domain not found' });
 
-    if (domRow?.domain) {
+    const wantStream = req.query.stream === '1';
+    if (wantStream) {
+      const session = _createDomainSession('domain_delete', req.user?.id);
+      const emit = (msg, level = 'info') => _scanEmit(session, { type: 'log', message: msg, level: level === 'success' ? 'ok' : level });
+      res.json({ ok: true, session_id: session.id, domain: domRow.domain });
+
+      (async () => {
+        try {
+          emit(`Deleting domain ${domRow.domain}…`);
+          const { notices, warnings } = await deleteDomain(req.params.id, {
+            onStep: (label) => emit(`── ${label} ──`, 'cmd'),
+            onLog:  (line, level) => emit(line, level),
+          });
+          await writeAudit(req, `Deleted domain: ${domRow.domain}`, 'domain', { domain_id: req.params.id, domain: domRow.domain });
+
+          const actor = await actorLabel(req.user.id);
+          notifyOwnerAndGods(null, domRow.owner_id, {
+            type: 'warning', event: 'domain_deleted',
+            title: 'Domain Deleted',
+            message: `${actor} deleted domain ${domRow.domain}.`,
+            link: '/domains',
+            undo: { kind: 'domain_delete', params: { domain: domRow.domain, owner_id: domRow.owner_id, previous_id: Number(req.params.id) } },
+          }, { actorId: req.user.id });
+
+          for (const n of (notices || [])) emit(`⚠ ${n}`, 'warn');
+
+          session.status = 'done';
+          _scanEmit(session, {
+            type: 'done',
+            ok: true,
+            notices: notices || [],
+            warnings: warnings || [],
+            message: `✓ Domain ${domRow.domain} deleted`,
+          });
+        } catch (err) {
+          session.status = 'error';
+          _scanEmit(session, { type: 'error', message: err.message || 'Delete failed' });
+        }
+      })();
+      return;
+    }
+
+    const { notices, warnings } = await deleteDomain(req.params.id);
+    await writeAudit(req, `Deleted domain: ${domRow.domain || req.params.id}`, 'domain', { domain_id: req.params.id, domain: domRow.domain });
+
+    if (domRow.domain) {
       const actor = await actorLabel(req.user.id);
       notifyOwnerAndGods(null, domRow.owner_id, {
         type: 'warning', event: 'domain_deleted',
@@ -552,7 +604,7 @@ router.delete('/:id', requireAction('domains', 'delete'), _guardDomainId, async 
 
     res.json({ ok: true, notices: notices || [], warnings: warnings || [] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (!res.headersSent) res.status(500).json({ error: err.message });
   }
 });
 
@@ -580,9 +632,7 @@ router.post('/:id/recheck', requireAction('domains', 'recheck'), _guardDomainId,
 // ─── Force VPS reconfigure ─────────────────────────────────────────────────
 // Re-runs the full attachDomainToVps flow for a VPS-linked domain: resync
 // files, rewrite tracker + api key placeholders, refresh antibot.js, and
-// re-write the nginx site config. Use when a live domain has stale content
-// or missing tracker/antibot but the uptime check says "up" (so auto-heal
-// never fires).
+// re-write the nginx site config. Supports `?stream=1` for live SSE logs.
 router.post('/:id/reconfigure', requireAction('domains', 'reconfigure'), _guardDomainId, async (req, res) => {
   try {
     const db     = getAdapter();
@@ -593,6 +643,38 @@ router.post('/:id/reconfigure', requireAction('domains', 'reconfigure'), _guardD
     }
     if (!domain.website_id) {
       return res.status(400).json({ error: 'Domain is not linked to a website' });
+    }
+
+    const wantStream = req.query.stream === '1' || req.body?.stream === true;
+    if (wantStream) {
+      const session = _createDomainSession('domain_reconfig', req.user?.id);
+      const emit = (msg, level = 'info') => _scanEmit(session, { type: 'log', message: msg, level: level === 'success' ? 'ok' : level });
+      res.json({ ok: true, session_id: session.id, domain: domain.domain });
+
+      (async () => {
+        try {
+          emit(`Reconfiguring VPS for ${domain.domain}…`);
+          const result = await VPS.attachDomainToVps({
+            websiteId: domain.website_id,
+            domain:    domain.domain,
+            cfZoneId:  domain.cf_zone_id,
+            onStep: (label) => emit(`── ${label} ──`, 'cmd'),
+            onLog:  (line, level) => emit(line, level),
+          });
+          await writeAudit(req, `Reconfigured VPS for domain: ${domain.domain}`, 'domain', { domain_id: req.params.id, domain: domain.domain, website_id: domain.website_id });
+          session.status = 'done';
+          _scanEmit(session, {
+            type: 'done',
+            ok: true,
+            result,
+            message: `✓ ${domain.domain} reconfigured — files, tracker, antibot & nginx refreshed`,
+          });
+        } catch (err) {
+          session.status = 'error';
+          _scanEmit(session, { type: 'error', message: err.message || 'Reconfigure failed' });
+        }
+      })();
+      return;
     }
 
     const logs = [];
@@ -606,7 +688,7 @@ router.post('/:id/reconfigure', requireAction('domains', 'reconfigure'), _guardD
     await writeAudit(req, `Reconfigured VPS for domain: ${domain.domain}`, 'domain', { domain_id: req.params.id, domain: domain.domain, website_id: domain.website_id });
     res.json({ ok: true, result, logs });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (!res.headersSent) res.status(500).json({ error: err.message });
   }
 });
 
@@ -628,16 +710,25 @@ router.put('/:id/website', requireAction('domains', 'assign'), _guardDomainId, a
     }
 
     // Panel is VPS-only. Force provider to 'vps' and refuse if the target
-    // website has no VPS configured.
-    let provider = 'vps';
+    // website has no VPS configured. Resolve both registry (vps_id) & legacy cols.
+    const provider = 'vps';
+    let targetSite = null;
     if (websiteId) {
-      const w = await db.get('SELECT vps_host, owner_id FROM websites WHERE id = ?', [websiteId]);
-      if (!w || !w.vps_host) {
+      targetSite = await db.get(
+        `SELECT w.id, w.name, w.owner_id,
+                COALESCE(NULLIF(w.vps_host, ''), v.host)         AS resolved_host,
+                COALESCE(NULLIF(w.vps_ssh_pass, ''), v.ssh_pass) AS resolved_pass,
+                COALESCE(NULLIF(w.vps_ssh_key, ''), v.ssh_key)   AS resolved_key
+           FROM websites w LEFT JOIN vpses v ON v.id = w.vps_id
+          WHERE w.id = ?`,
+        [websiteId]
+      );
+      if (!targetSite || !targetSite.resolved_host) {
         return res.status(400).json({ error: 'Target website has no VPS configured — configure a VPS host first.' });
       }
       // Enforce single-owner: can only reassign a domain to a website with the
       // same owner. Prevents accidental cross-user domain hand-off.
-      if (Number(w.owner_id) !== Number(domain.owner_id)) {
+      if (Number(targetSite.owner_id) !== Number(domain.owner_id)) {
         return res.status(403).json({ error: 'Target website is owned by a different user' });
       }
     }
@@ -647,21 +738,62 @@ router.put('/:id/website', requireAction('domains', 'assign'), _guardDomainId, a
       [websiteId, provider, req.params.id]
     );
 
-    // If domain is already live/ssl_issued and linked to a VPS website,
-    // trigger VPS configuration (nginx + file sync) so the domain actually
-    // serves the linked website instead of showing 403.
-    let vpsResult = null;
-    if (websiteId && provider === 'vps' && ['live', 'ssl_issued', 'vps_configured'].includes(domain.status)) {
-      try {
-        const w = await db.get('SELECT vps_host, vps_ssh_pass, vps_ssh_key FROM websites WHERE id = ?', [websiteId]);
-        if (w && w.vps_host && (w.vps_ssh_pass || w.vps_ssh_key)) {
-          const logs = [];
-          vpsResult = await VPS.attachDomainToVps({
-            websiteId, domain: domain.domain, cfZoneId: domain.cf_zone_id,
-            onStep: (label) => logs.push({ type: 'step', label }),
-            onLog:  (line, level) => logs.push({ type: 'log', line, level }),
+    const needsVpsAttach = !!(
+      websiteId &&
+      targetSite &&
+      targetSite.resolved_host &&
+      (targetSite.resolved_pass || targetSite.resolved_key) &&
+      ['live', 'ssl_issued', 'vps_configured'].includes(domain.status)
+    );
+    const wantStream = req.query.stream === '1' || req.body?.stream === true;
+
+    if (wantStream && needsVpsAttach) {
+      const session = _createDomainSession('domain_reassign', req.user?.id);
+      const emit = (msg, level = 'info') => _scanEmit(session, { type: 'log', message: msg, level: level === 'success' ? 'ok' : level });
+      res.json({ ok: true, session_id: session.id, domain: domain.domain });
+
+      (async () => {
+        try {
+          emit(`Switching ${domain.domain} → "${targetSite.name || websiteId}" on ${targetSite.resolved_host}…`);
+          const vpsResult = await VPS.attachDomainToVps({
+            websiteId,
+            domain:   domain.domain,
+            cfZoneId: domain.cf_zone_id,
+            onStep: (label) => emit(`── ${label} ──`, 'cmd'),
+            onLog:  (line, level) => emit(line, level),
           });
+          if (domain.status === 'live') {
+            await db.run(
+              'UPDATE websites SET is_active = 1, domain = ?, domain_active = 1 WHERE id = ?',
+              [domain.domain, websiteId]
+            );
+          }
+          await writeAudit(req, `Reassigned domain ${domain.domain} to website ${websiteId}`, 'domain', { domain_id: req.params.id, domain: domain.domain, old_website_id: domain.website_id, new_website_id: websiteId });
+          session.status = 'done';
+          _scanEmit(session, {
+            type: 'done',
+            ok: true,
+            vps: vpsResult,
+            message: `✓ ${domain.domain} now points to "${targetSite.name || websiteId}"`,
+          });
+        } catch (err) {
+          session.status = 'error';
+          _scanEmit(session, { type: 'error', message: err.message || 'Domain reassignment failed' });
         }
+      })();
+      return;
+    }
+
+    // Synchronous path (unlinking, domain not yet live, or non-stream caller)
+    let vpsResult = null;
+    if (needsVpsAttach) {
+      try {
+        const logs = [];
+        vpsResult = await VPS.attachDomainToVps({
+          websiteId, domain: domain.domain, cfZoneId: domain.cf_zone_id,
+          onStep: (label) => logs.push({ type: 'step', label }),
+          onLog:  (line, level) => logs.push({ type: 'log', line, level }),
+        });
       } catch (vpsErr) {
         vpsResult = { error: vpsErr.message };
       }
@@ -676,7 +808,7 @@ router.put('/:id/website', requireAction('domains', 'assign'), _guardDomainId, a
     await writeAudit(req, `Reassigned domain ${domain.domain} to website ${websiteId || '(none)'}`, 'domain', { domain_id: req.params.id, domain: domain.domain, old_website_id: domain.website_id, new_website_id: websiteId });
     res.json({ ok: true, vps: vpsResult });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (!res.headersSent) res.status(500).json({ error: err.message });
   }
 });
 

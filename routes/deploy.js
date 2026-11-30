@@ -52,10 +52,18 @@ router.use((req, res, next) => {
 
 const sessions = new Map(); // deployId → DeploySession
 
-function createSession(type) {
+function createSession(type, ownerId = null) {
   const id      = `${type}_${Date.now()}`;
   const emitter = new EventEmitter();
-  const session = { id, type, status: 'running', startedAt: Date.now(), emitter, logs: [] };
+  const session = {
+    id,
+    type,
+    ownerId: ownerId != null ? Number(ownerId) : null,
+    status: 'running',
+    startedAt: Date.now(),
+    emitter,
+    logs: [],
+  };
   sessions.set(id, session);
   return session;
 }
@@ -170,16 +178,28 @@ router.put('/config', async (req, res) => {
 
 router.get('/stream', (req, res) => {
   // Verify JWT from ?token query param (EventSource can't send headers)
+  let decoded;
   try {
     const token = req.query.token;
     if (!token) { res.status(401).end(); return; }
-    const decoded = jwt.verify(token, config.jwt.secret);
-    if (!decoded) { res.status(401).end(); return; }
-    const role = decoded.role;
-    if (role !== 'super_admin' && role !== 'god') { res.status(403).end(); return; }
+    decoded = jwt.verify(token, config.jwt.secret);
+    if (!decoded || decoded.id == null) { res.status(401).end(); return; }
   } catch { res.status(401).end(); return; }
 
   const session = sessions.get(req.query.id);
+  const isGodOrSuper = decoded.role === 'god' || decoded.role === 'super_admin';
+
+  if (session) {
+    const isPanelSession = session.ownerId == null && (String(session.type || '').startsWith('panel') || String(session.type || '').startsWith('deploy'));
+    if (isPanelSession) {
+      if (!isGodOrSuper) { res.status(403).end(); return; }
+    } else if (session.ownerId != null) {
+      if (!isGodOrSuper && Number(decoded.id) !== Number(session.ownerId)) { res.status(403).end(); return; }
+    } else if (!isGodOrSuper) {
+      res.status(403).end();
+      return;
+    }
+  }
 
   res.setHeader('Content-Type',   'text/event-stream');
   res.setHeader('Cache-Control',  'no-cache');
@@ -189,14 +209,20 @@ router.get('/stream', (req, res) => {
 
   const send = (evt) => res.write(`data: ${JSON.stringify(evt)}\n\n`);
 
-  if (!session) { send({ type: 'error', message: 'Deploy session not found' }); return res.end(); }
+  if (!session) { send({ type: 'error', message: 'Stream session not found' }); return res.end(); }
 
   // Replay buffered events
   session.logs.forEach(send);
 
   if (session.status !== 'running') return res.end();
 
-  const onEvent = (evt) => { send(evt); if (evt.type === 'done') res.end(); };
+  const onEvent = (evt) => {
+    send(evt);
+    if (evt.type === 'done' || evt.type === 'error') {
+      session.emitter.off('e', onEvent);
+      res.end();
+    }
+  };
   session.emitter.on('e', onEvent);
   req.on('close', () => session.emitter.off('e', onEvent));
 });
@@ -791,4 +817,6 @@ async function runSetup(session, user) {
 }
 
 router._sessions = sessions;
+router._createSession = createSession;
+router._sessionEmit = sessionEmit;
 module.exports = router;

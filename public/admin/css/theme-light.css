@@ -2566,18 +2566,45 @@
 [data-theme='light'] .alp-term,
 [data-theme='light'] .log-term,
 [data-theme='light'] .dpf-code-viewer {
-  background: #0e1218 !important;
+  background: #0a0e17 !important;
   color: #e2e8f0 !important;
   border-color: rgba(15, 23, 42, 0.22) !important;
 }
-[data-theme='light'] .alp-term *,
 [data-theme='light'] .log-term .log-line,
 [data-theme='light'] .log-term .log-line *,
 [data-theme='light'] .dpf-code-viewer * {
   color: inherit !important;
 }
+[data-theme='light'] .alp-term .alp-term-title {
+  color: rgba(226, 232, 240, 0.78) !important;
+}
+[data-theme='light'] .alp-term .alp-term-elapsed {
+  color: rgba(148, 163, 184, 0.9) !important;
+}
+[data-theme='light'] .alp-term .alp-term-badge {
+  color: #cbd5e1 !important;
+}
+[data-theme='light'] .alp-term .alp-term-badge[data-state="running"] { color: #fbbf24 !important; }
+[data-theme='light'] .alp-term .alp-term-badge[data-state="ok"]      { color: #34d399 !important; }
+[data-theme='light'] .alp-term .alp-term-badge[data-state="error"]   { color: #f87171 !important; }
+[data-theme='light'] .alp-term .alp-term-copy-btn {
+  color: rgba(226, 232, 240, 0.85) !important;
+}
+[data-theme='light'] .alp-term .alp-term-copy-btn.copied {
+  color: #34d399 !important;
+}
 [data-theme='light'] .alp-term .alp-term-line {
   color: var(--term-line-color, #cbd5e1) !important;
+}
+[data-theme='light'] .alp-term .alp-term-step--running { color: #fbbf24 !important; }
+[data-theme='light'] .alp-term .alp-term-step--done    { color: #34d399 !important; }
+[data-theme='light'] .alp-term .alp-term-step--error   { color: #f87171 !important; }
+[data-theme='light'] .alp-term .alp-term-step--warn    { color: #fbbf24 !important; }
+[data-theme='light'] .alp-term .alp-term-summary {
+  color: rgba(226, 232, 240, 0.8) !important;
+}
+[data-theme='light'] .alp-term .alp-term-jump {
+  color: #38bdf8 !important;
 }
 /* Credit-card previews (session drawer + BIN lookup) stay dark with legible white text */
 [data-theme='light'] .glass-cc-preview,

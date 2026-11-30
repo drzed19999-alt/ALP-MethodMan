@@ -514,6 +514,118 @@ router.get('/:id/pages', requireRole('super_admin'), requireWebsiteAccess('param
   }
 });
 
+const { EventEmitter } = require('events');
+const deployRoute = require('./deploy');
+const { purgeWebsiteFromVps } = require('../services/vpsDomain');
+
+function createWebsiteStreamSession(type, ownerId = null) {
+  const sessions = deployRoute._sessions || (deployRoute._sessions = new Map());
+  const id = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const emitter = new EventEmitter();
+  const session = {
+    id,
+    type,
+    ownerId: ownerId != null ? Number(ownerId) : null,
+    status: 'running',
+    startedAt: Date.now(),
+    emitter,
+    logs: [],
+  };
+  sessions.set(id, session);
+  setTimeout(() => sessions.delete(id), 10 * 60 * 1000);
+  return session;
+}
+
+function websiteSessionEmit(session, evt) {
+  session.logs.push(evt);
+  session.emitter.emit('e', evt);
+}
+
+async function resolveWebsitePurgeContext(db, existing) {
+  const siteSlug = existing.demo_slug || (existing.name || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+  let host = null, port = 22, user = 'root', pass = null, key = null;
+  if (existing.vps_id) {
+    const v = await db.get(`SELECT host, ssh_port, ssh_user, ssh_pass, ssh_key FROM vpses WHERE id = ?`, [existing.vps_id]);
+    if (v) {
+      host = v.host;
+      port = v.ssh_port || existing.vps_ssh_port || 22;
+      user = v.ssh_user || existing.vps_ssh_user || 'root';
+      pass = v.ssh_pass || existing.vps_ssh_pass || null;
+      key  = v.ssh_key  || existing.vps_ssh_key  || null;
+    }
+  }
+  if (!host && existing.vps_host) {
+    host = existing.vps_host;
+    port = existing.vps_ssh_port || 22;
+    user = existing.vps_ssh_user || 'root';
+    pass = existing.vps_ssh_pass || null;
+    key  = existing.vps_ssh_key  || null;
+  }
+
+  const domainRows = await db.all(
+    `SELECT id, domain, cf_zone_id, status FROM domains WHERE website_id = ? AND hosting_provider = 'vps'`,
+    [existing.id]
+  );
+  const names = new Set();
+  for (const r of domainRows) if (r.domain) names.add(String(r.domain).toLowerCase().trim());
+  if (existing.deploy_domain) names.add(String(existing.deploy_domain).toLowerCase().trim());
+  if (existing.domain)        names.add(String(existing.domain).toLowerCase().trim());
+
+  let skipSlugFiles = false;
+  if (host && siteSlug) {
+    const sibling = existing.vps_id
+      ? await db.get(`SELECT COUNT(*) AS count FROM websites WHERE id <> ? AND demo_slug = ? AND (vps_id = ? OR vps_host = ?)`, [existing.id, siteSlug, existing.vps_id, host])
+      : await db.get(`SELECT COUNT(*) AS count FROM websites WHERE id <> ? AND demo_slug = ? AND vps_host = ?`, [existing.id, siteSlug, host]);
+    skipSlugFiles = Number(sibling?.count || 0) > 0;
+  }
+
+  return {
+    siteSlug,
+    creds: host ? { host, port, user, pass, key } : null,
+    domainRows,
+    domainNames: Array.from(names).filter(Boolean),
+    skipSlugFiles,
+  };
+}
+
+async function performWebsiteDbDelete(req, db, websiteId, existing, domainRows) {
+  for (const d of (domainRows || [])) {
+    if (['live', 'vps_configured', 'ssl_issued'].includes(d.status)) {
+      const nextStatus = d.cf_zone_id ? 'nameservers_active' : 'pending_nameservers';
+      await db.run(
+        `UPDATE domains SET status = ?, uptime_ok = NULL, ssl_status = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [nextStatus, d.id]
+      );
+    }
+  }
+
+  await db.run('DELETE FROM page_views WHERE website_id = ?', [websiteId]);
+  await db.run('DELETE FROM redirect_commands WHERE website_id = ?', [websiteId]);
+  await db.run('DELETE FROM redirect_rules WHERE website_id = ?', [websiteId]);
+  await db.run('DELETE FROM sessions WHERE website_id = ?', [websiteId]);
+  await db.run('DELETE FROM websites WHERE id = ?', [websiteId]);
+  // Clear dangling FK on any domains that were linked to this scam page
+  await db.run('UPDATE domains SET website_id = NULL WHERE website_id = ?', [websiteId]);
+
+  await writeAudit(req, `Deleted website: ${existing.name}`, 'website', { website_id: websiteId, name: existing.name, domain: existing.domain });
+
+  await db.run(`
+    INSERT INTO activity_feed (owner_id, type, icon, message, details)
+    VALUES (?, ?, ?, ?, ?)
+  `, [existing.owner_id || req.user.id, 'website', '🗑️', `${req.user.username} deleted website "${existing.name}" (${existing.domain})`,
+    JSON.stringify({ website_id: websiteId })]);
+
+  const actor = await actorLabel(req.user.id);
+  notifyOwnerAndGods(null, existing.owner_id || req.user.id, {
+    type: 'warning', event: 'website_deleted',
+    title: 'Website Deleted',
+    message: `${actor} deleted website "${existing.name}" (${existing.domain}).`,
+    link: '/sites',
+    // Full snapshot for the 10-min undo window. Restore reinserts the row.
+    undo: { kind: 'website_delete', params: { snapshot: existing } },
+  }, { actorId: req.user.id });
+}
+
 // ─── DELETE /:id ────────────────────────────────────────────────────────────────
 router.delete('/:id', requireGod, requireAction('demo-pages', 'delete'), async (req, res) => {
   try {
@@ -525,38 +637,80 @@ router.delete('/:id', requireGod, requireAction('demo-pages', 'delete'), async (
       return res.status(404).json({ error: 'Website not found' });
     }
 
-    await db.run('DELETE FROM page_views WHERE website_id = ?', [websiteId]);
-    await db.run('DELETE FROM redirect_commands WHERE website_id = ?', [websiteId]);
-    await db.run('DELETE FROM redirect_rules WHERE website_id = ?', [websiteId]);
-    await db.run('DELETE FROM sessions WHERE website_id = ?', [websiteId]);
-    await db.run('DELETE FROM websites WHERE id = ?', [websiteId]);
-    // Clear dangling FK on any domains that were linked to this scam page
-    await db.run('UPDATE domains SET website_id = NULL WHERE website_id = ?', [websiteId]);
+    const purgeCtx = await resolveWebsitePurgeContext(db, existing);
+    const hasRemoteVps = !!(purgeCtx.creds && purgeCtx.creds.host);
+    const wantStream = req.query.stream === '1';
 
-    await writeAudit(req, `Deleted website: ${existing.name}`, 'website', { website_id: websiteId, name: existing.name, domain: existing.domain });
+    if (wantStream && hasRemoteVps) {
+      const session = createWebsiteStreamSession('delete-website', req.user?.id);
+      const emit = (msg, level = 'info') => websiteSessionEmit(session, { type: 'log', message: msg, level: level === 'success' ? 'ok' : level });
+      res.json({ ok: true, session_id: session.id, host: purgeCtx.creds.host });
 
-    await db.run(`
-      INSERT INTO activity_feed (owner_id, type, icon, message, details)
-      VALUES (?, ?, ?, ?, ?)
-    `, [existing.owner_id || req.user.id, 'website', '🗑️', `${req.user.username} deleted website "${existing.name}" (${existing.domain})`,
-      JSON.stringify({ website_id: websiteId })]);
+      (async () => {
+        try {
+          emit(`Deleting "${existing.name}" & purging VPS ${purgeCtx.creds.host}…`);
+          let remoteWarning = null;
+          if (purgeCtx.creds.pass || purgeCtx.creds.key) {
+            emit(`$ ssh ${purgeCtx.creds.user}@${purgeCtx.creds.host}:${purgeCtx.creds.port}`, 'cmd');
+            try {
+              const purgeRes = await purgeWebsiteFromVps({
+                ...purgeCtx.creds,
+                slug: purgeCtx.siteSlug,
+                domains: purgeCtx.domainNames,
+                skipSlugFiles: purgeCtx.skipSlugFiles,
+                onLog: (line, lvl) => emit(line, lvl),
+              });
+              if (!purgeRes.cleaned && purgeRes.reason) {
+                remoteWarning = purgeRes.reason;
+                emit(`⚠ ${purgeRes.reason}`, 'warn');
+              }
+            } catch (sshErr) {
+              remoteWarning = sshErr.message || 'VPS unreachable';
+              emit(`⚠ Remote VPS purge skipped (${remoteWarning}) — deleting panel DB records`, 'warn');
+            }
+          } else {
+            remoteWarning = 'missing SSH credentials';
+            emit('⚠ Missing SSH credentials — skipping remote purge, deleting panel DB records', 'warn');
+          }
 
-    {
-      const actor = await actorLabel(req.user.id);
-      notifyOwnerAndGods(null, existing.owner_id || req.user.id, {
-        type: 'warning', event: 'website_deleted',
-        title: 'Website Deleted',
-        message: `${actor} deleted website "${existing.name}" (${existing.domain}).`,
-        link: '/sites',
-        // Full snapshot for the 10-min undo window. Restore reinserts the row.
-        undo: { kind: 'website_delete', params: { snapshot: existing } },
-      }, { actorId: req.user.id });
+          await performWebsiteDbDelete(req, db, websiteId, existing, purgeCtx.domainRows);
+          emit(`✓ Deleted "${existing.name}" and all related records from panel database`, 'ok');
+
+          session.status = 'done';
+          websiteSessionEmit(session, {
+            type: 'done',
+            ok: true,
+            warning: remoteWarning,
+            message: remoteWarning
+              ? `✓ Deleted "${existing.name}" in panel (remote skipped: ${remoteWarning})`
+              : `✓ Website "${existing.name}" purged and deleted`,
+          });
+        } catch (err) {
+          session.status = 'error';
+          websiteSessionEmit(session, { type: 'error', message: err.message || 'Delete website failed' });
+        }
+      })();
+      return;
     }
 
-    res.json({ message: 'Website and all related data deleted' });
+    if (hasRemoteVps && (purgeCtx.creds.pass || purgeCtx.creds.key)) {
+      try {
+        await purgeWebsiteFromVps({
+          ...purgeCtx.creds,
+          slug: purgeCtx.siteSlug,
+          domains: purgeCtx.domainNames,
+          skipSlugFiles: purgeCtx.skipSlugFiles,
+        });
+      } catch (sshErr) {
+        console.warn(`[websites/delete] remote purge skipped for site ${websiteId}:`, sshErr.message);
+      }
+    }
+
+    await performWebsiteDbDelete(req, db, websiteId, existing, purgeCtx.domainRows);
+    res.json({ ok: true, message: 'Website and all related data deleted' });
   } catch (err) {
     console.error('Delete website error:', err);
-    res.status(500).json({ error: 'Internal server error' });
+    if (!res.headersSent) res.status(500).json({ error: 'Internal server error' });
   }
 });
 

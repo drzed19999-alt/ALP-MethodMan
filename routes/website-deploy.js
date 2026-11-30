@@ -46,10 +46,18 @@ const XPAGES_DIR = path.join(__dirname, '..', 'xPages');
 
 // ─── Session helpers (mirrors routes/deploy.js pattern) ─────────────────────
 
-function createSession(type) {
+function createSession(type, ownerId = null) {
   const id      = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const emitter = new EventEmitter();
-  const session = { id, type, status: 'running', startedAt: Date.now(), emitter, logs: [] };
+  const session = {
+    id,
+    type,
+    ownerId: ownerId != null ? Number(ownerId) : null,
+    status: 'running',
+    startedAt: Date.now(),
+    emitter,
+    logs: [],
+  };
   sessions.set(id, session);
   setTimeout(() => sessions.delete(id), 10 * 60 * 1000);
   return session;
@@ -200,7 +208,7 @@ router.post('/vps-health', async (req, res) => {
   // unrestricted-god only.
   const scope = scopeSqlClause(req, 'owner_id');
   const includePanel = req.user.role === 'god' && req.effectiveUserId == null;
-  const session = createSession('vps_health');
+  const session = createSession('vps_health', req.user?.id);
   res.json({ session_id: session.id });
 
   (async () => {
@@ -208,6 +216,25 @@ router.post('/vps-health', async (req, res) => {
       const db = getAdapter();
       const hosts = new Map();
 
+      // 1. Registered VPSes from `vpses` registry
+      const vpsRows = await db.all(
+        `SELECT host, ssh_port, ssh_user, ssh_pass, ssh_key, label
+         FROM vpses
+         WHERE host IS NOT NULL AND host <> ''${scope.clause}`,
+        scope.params
+      );
+      for (const v of vpsRows) {
+        hosts.set(v.host, {
+          host: v.host,
+          port: v.ssh_port || 22,
+          user: v.ssh_user || 'root',
+          pass: v.ssh_pass || null,
+          key:  v.ssh_key  || null,
+          label: v.label ? `${v.host} (${v.label})` : v.host,
+        });
+      }
+
+      // 2. Website-linked / legacy VPSes (also backfills missing registry auth)
       const rows = await db.all(
         `SELECT vps_host, vps_ssh_port, vps_ssh_user, vps_ssh_pass, vps_ssh_key
          FROM websites
@@ -216,14 +243,20 @@ router.post('/vps-health', async (req, res) => {
         scope.params
       );
       for (const r of rows) {
-        hosts.set(r.vps_host, {
-          host: r.vps_host, port: r.vps_ssh_port || 22,
-          user: r.vps_ssh_user || 'root', pass: r.vps_ssh_pass, key: r.vps_ssh_key,
-          label: r.vps_host,
-        });
+        const existing = hosts.get(r.vps_host);
+        if (!existing) {
+          hosts.set(r.vps_host, {
+            host: r.vps_host, port: r.vps_ssh_port || 22,
+            user: r.vps_ssh_user || 'root', pass: r.vps_ssh_pass, key: r.vps_ssh_key,
+            label: r.vps_host,
+          });
+        } else if (!existing.pass && !existing.key && (r.vps_ssh_pass || r.vps_ssh_key)) {
+          existing.pass = r.vps_ssh_pass;
+          existing.key  = r.vps_ssh_key;
+        }
       }
 
-      // Panel VPS credentials live in settings and are god-only infra.
+      // 3. Panel VPS credentials live in settings and are god-only infra.
       if (includePanel) {
         const panelRows = await db.all(
           `SELECT key, value FROM settings
@@ -242,33 +275,53 @@ router.post('/vps-health', async (req, res) => {
 
       sessionEmit(session, { type: 'log', message: `Checking ${hosts.size} VPS server(s)...` });
 
-      for (const [hostIp, cfg] of hosts) {
-        sessionEmit(session, { type: 'log', message: `\n── ${cfg.label} ──` });
+      const cmds = [
+        'uptime',
+        'df -h / | tail -1',
+        'free -m | head -2',
+        'systemctl is-active nginx 2>/dev/null || echo "nginx not active"',
+        'systemctl list-units "alp-antibot-*" --no-legend --no-pager 2>/dev/null || true',
+      ];
+
+      let reachableCount = 0;
+      for (const [, cfg] of hosts) {
+        sessionEmit(session, { type: 'log', message: `\n── ${cfg.label} ──`, level: 'cmd' });
         let conn;
         try {
           conn = await sshConnect({
-            host: cfg.host, port: cfg.port, username: cfg.user,
+            host: cfg.host, port: Number(cfg.port) || 22, username: cfg.user || 'root',
             password: cfg.pass || undefined,
             privateKey: cfg.key || undefined,
           });
-          sessionEmit(session, { type: 'log', message: `✓ SSH connected to ${cfg.host}` });
+          reachableCount++;
+          sessionEmit(session, { type: 'log', message: `✓ SSH connected to ${cfg.host}`, level: 'ok' });
 
-          for (const cmd of ['uptime', 'df -h / | tail -1', 'free -m | head -2', 'systemctl is-active nginx 2>/dev/null || echo "nginx not managed by systemd"']) {
+          for (const cmd of cmds) {
             try {
               const out = await sshExec(conn, cmd);
-              sessionEmit(session, { type: 'log', message: `$ ${cmd}\n${out.trim()}` });
+              const text = (typeof out === 'string'
+                ? out
+                : `${out?.stdout || ''}${out?.stderr ? '\n' + out.stderr : ''}`
+              ).trim();
+              sessionEmit(session, { type: 'log', message: `$ ${cmd}`, level: 'cmd' });
+              if (text) sessionEmit(session, { type: 'log', message: text });
             } catch (e) {
-              sessionEmit(session, { type: 'log', message: `$ ${cmd}\n✗ ${e.message}` });
+              sessionEmit(session, { type: 'log', message: `$ ${cmd}`, level: 'cmd' });
+              sessionEmit(session, { type: 'log', message: `✗ ${e.message}`, level: 'error' });
             }
           }
           conn.end();
         } catch (e) {
-          sessionEmit(session, { type: 'log', message: `✗ SSH failed: ${e.message}` });
+          sessionEmit(session, { type: 'log', message: `✗ SSH failed: ${e.message}`, level: 'error' });
         }
       }
 
       session.status = 'done';
-      sessionEmit(session, { type: 'done', message: 'Health check complete.' });
+      sessionEmit(session, {
+        type: 'done',
+        ok: true,
+        message: `✓ Health audit complete (${reachableCount}/${hosts.size} reachable)`,
+      });
     } catch (e) {
       session.status = 'error';
       sessionEmit(session, { type: 'error', message: e.message });

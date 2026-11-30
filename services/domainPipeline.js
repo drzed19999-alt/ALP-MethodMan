@@ -244,9 +244,12 @@ async function addDomain(rawDomain, opts = {}) {
 
 // ─── Delete Domain (with cleanup) ─────────────────────────────────────────────
 
-async function deleteDomain(domainId) {
+async function deleteDomain(domainId, hooks = {}) {
   const domain = await dbGet(domainId);
   if (!domain) throw new Error('Domain not found');
+
+  const step = (l) => hooks.onStep && hooks.onStep(l);
+  const log  = (line, lvl = 'info') => hooks.onLog && hooks.onLog(line, lvl);
 
   const errors  = [];
   const notices = [];
@@ -258,16 +261,19 @@ async function deleteDomain(domainId) {
       const result = await VPS.removeDomainFromVps({
         websiteId: domain.website_id,
         domain:    domain.domain,
-        onStep: (label) => logs.push({ type: 'step', label }),
-        onLog:  (line, level) => logs.push({ type: 'log', line, level }),
+        onStep: (label) => { logs.push({ type: 'step', label }); step(label); },
+        onLog:  (line, level) => { logs.push({ type: 'log', line, level }); log(line, level); },
       });
       if (result.skipped) notices.push('VPS cleanup skipped — website has no VPS');
       else                await audit(domainId, domain.domain, 'vps_cleaned', { logs });
     } catch (err) {
       // Non-fatal: log the error but keep going with CF + DB cleanup
       errors.push(`VPS cleanup: ${err.message}`);
+      log(`⚠ VPS cleanup warning: ${err.message}`, 'warn');
       await audit(domainId, domain.domain, 'vps_cleanup_error', {}, err.message);
     }
+  } else {
+    log('No VPS nginx config linked — skipping VPS cleanup', 'info');
   }
 
   // ── Cloudflare zone cleanup ──────────────────────────────────────────────
@@ -276,27 +282,33 @@ async function deleteDomain(domainId) {
   // cases (missing/invalid token) to informational notices so users don't
   // see a scary red toast when the DB delete actually succeeded.
   if (domain.cf_zone_id) {
+    step('Deleting Cloudflare zone');
     try {
       const { alreadyGone } = await CF.deleteZone(domain.cf_zone_id) || {};
       if (alreadyGone) {
         notices.push('Cloudflare zone was already removed externally');
+        log('⚠ Cloudflare zone was already removed externally', 'warn');
       } else {
         await audit(domainId, domain.domain, 'zone_deleted');
+        log(`✓ Deleted Cloudflare zone for ${domain.domain}`, 'success');
       }
     } catch (err) {
       const msg = String(err && err.message || err);
       const isAuth = /unauthor|forbidden|invalid token|not authorized|401|403/i.test(msg);
       if (isAuth) {
         notices.push(`Cloudflare cleanup skipped — token lacks Zone-Delete permission (${msg}). Remove the zone manually if needed.`);
+        log(`⚠ Cloudflare cleanup skipped — token lacks Zone-Delete permission`, 'warn');
         await audit(domainId, domain.domain, 'zone_cleanup_skipped_auth', {}, msg);
       } else {
         // Genuine unexpected error — still non-fatal, but surfaced clearly.
         notices.push(`Cloudflare cleanup: ${msg}`);
+        log(`⚠ Cloudflare cleanup notice: ${msg}`, 'warn');
         await audit(domainId, domain.domain, 'zone_cleanup_error', {}, msg);
       }
     }
   }
 
+  step('Removing domain from panel database');
   await getAdapter().run('DELETE FROM domains WHERE id = ?', [domainId]);
 
   // Clear domain reference from ANY website still showing this domain name
@@ -314,6 +326,8 @@ async function deleteDomain(domainId) {
       [domain.domain]
     );
   } catch { /* non-fatal */ }
+
+  log(`✓ Removed ${domain.domain} from panel database`, 'success');
 
   // Cleanup issues are informational, not fatal — the DB row is already gone
   // and the caller sees them via `notices` rather than a 500 error.

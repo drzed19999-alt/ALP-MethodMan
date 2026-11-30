@@ -48,10 +48,18 @@ const XPAGES_DIR = path.join(__dirname, '..', 'xPages');
 
 // ─── Shared helpers ─────────────────────────────────────────────────────────
 
-function createSession(type) {
+function createSession(type, ownerId = null) {
   const id      = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const emitter = new EventEmitter();
-  const session = { id, type, status: 'running', startedAt: Date.now(), emitter, logs: [] };
+  const session = {
+    id,
+    type,
+    ownerId: ownerId != null ? Number(ownerId) : null,
+    status: 'running',
+    startedAt: Date.now(),
+    emitter,
+    logs: [],
+  };
   sessions.set(id, session);
   setTimeout(() => sessions.delete(id), 10 * 60 * 1000);
   return session;
@@ -607,7 +615,7 @@ router.post('/action', requireAction('vps', 'control'), async (req, res) => {
       (target === 'site' && action === 'sync-content') ||
       (target === 'panel' && action === 'deploy')
     ) {
-      const session = createSession(`${target}_${action}`);
+      const session = createSession(`${target}_${action}`, req.user?.id);
       writeAudit(req, `VPS action: ${target}/${action}`, 'vps', { target, action, website_id, host: hostIp });
       res.json({ session_id: session.id });
 
@@ -769,7 +777,7 @@ router.post('/add', requireAction('vps', 'control'), async (req, res) => {
       }, { actorId: req.user.id });
     }
 
-    session = createSession('vps-provision');
+    session = createSession('vps-provision', req.user?.id);
     emit = (msg) => sessionEmit(session, { type: 'log', message: msg });
 
     res.json({ ok: true, host, session_id: session.id });
@@ -926,7 +934,7 @@ router.post('/move-site', requireAction('vps', 'control'), async (req, res) => {
     prevDomains = collected.domainNames;
 
     slug = website.demo_slug || (website.name || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
-    session = createSession('move-site');
+    session = createSession('move-site', req.user?.id);
     emit = (msg) => sessionEmit(session, { type: 'log', message: msg });
 
     res.json({ ok: true, session_id: session.id, host: targetVps.host });
@@ -1122,13 +1130,12 @@ router.post('/assign', async (req, res) => {
 });
 
 // ─── POST /remove ──────────────────────────────────────────────────────────
-// Removes a VPS from the panel. For a registered VPS: deletes the vpses row
-// — the ON DELETE SET NULL on websites.vps_id clears it from every attached
-// website in the same transaction. Legacy vps_host/ssh_* columns on those
-// websites are also nulled so the row is truly clean. For the panel VPS:
-// deletes the panel_vps_* setting rows.
-// The remote box itself is never touched — nginx, files, and antibot
-// sidecars keep running until the operator tears them down manually.
+// Removes a VPS from the panel.
+// - Panel VPS: DB-only (deletes panel_vps_* setting rows so we never self-destruct).
+// - Non-panel VPS: returns an SSE `session_id` immediately, purges every attached
+//   website's deployed files, antibot sidecar, and nginx/SSL configs on the remote
+//   box (falling back cleanly to DB removal if unreachable), steps back linked domain
+//   statuses, and removes the vpses row + clears website VPS columns.
 router.post('/remove', requireAction('vps', 'control'), async (req, res) => {
   const { host, is_panel } = req.body || {};
   if (!host || typeof host !== 'string') return res.status(400).json({ error: 'host required' });
@@ -1147,81 +1154,159 @@ router.post('/remove', requireAction('vps', 'control'), async (req, res) => {
       return res.json({ ok: true, target: 'panel', host });
     }
 
-    // Registry-based path: find the (owner, host) vpses row the caller is
-    // allowed to delete. Non-god must own it; unrestricted god can remove
-    // any registered VPS.
     const vpsRow = req.effectiveUserId != null
-      ? await db.get(`SELECT id, owner_id FROM vpses WHERE host = ? AND owner_id = ?`, [host, req.effectiveUserId])
-      : await db.get(`SELECT id, owner_id FROM vpses WHERE host = ?`, [host]);
+      ? await db.get(`SELECT * FROM vpses WHERE host = ? AND owner_id = ?`, [host, req.effectiveUserId])
+      : await db.get(`SELECT * FROM vpses WHERE host = ?`, [host]);
 
-    // Legacy fallback: if the registry has no matching row, fall through to
-    // the old vps_host-on-websites strip so pre-migration data can still be
-    // cleaned up from the UI.
-    let sitesUpdated = 0;
-    if (vpsRow) {
-      const attached = await db.all(
-        `SELECT id, name FROM websites WHERE vps_id = ?`,
-        [vpsRow.id]
-      );
-      // Wipe legacy embedded cols on every attached website so a rollback
-      // of the vps_id column doesn't resurrect stale creds.
-      if (attached.length) {
-        const ids = attached.map(s => s.id);
-        const placeholders = ids.map(() => '?').join(',');
-        await db.run(
-          `UPDATE websites
-              SET vps_host = NULL, vps_ssh_pass = NULL, vps_ssh_key = NULL, vps_id = NULL
-            WHERE id IN (${placeholders})`,
-          ids
-        );
-        sitesUpdated = attached.length;
+    const attachedSites = vpsRow
+      ? await db.all(`SELECT * FROM websites WHERE vps_id = ?`, [vpsRow.id])
+      : (req.effectiveUserId != null
+          ? await db.all(`SELECT * FROM websites WHERE vps_host = ? AND owner_id = ?`, [host, req.effectiveUserId])
+          : await db.all(`SELECT * FROM websites WHERE vps_host = ?`, [host]));
+
+    if (!vpsRow && !attachedSites.length) {
+      return res.status(404).json({ error: 'no VPS with that host' });
+    }
+
+    const session = createSession('remove-vps', req.user?.id);
+    const emit = (msg, level = 'info') => sessionEmit(session, { type: 'log', message: msg, level: level === 'success' ? 'ok' : level });
+
+    res.json({
+      ok: true,
+      target: 'vps',
+      host,
+      session_id: session.id,
+      sites_count: attachedSites.length,
+    });
+
+    (async () => {
+      try {
+        emit(`Removing VPS ${host} (${attachedSites.length} attached website${attachedSites.length !== 1 ? 's' : ''})…`);
+
+        // Resolve SSH creds from registry row first, falling back to any attached website row.
+        const credSite = attachedSites.find(s => s.vps_ssh_pass || s.vps_ssh_key);
+        const creds = {
+          host,
+          port: (vpsRow && vpsRow.ssh_port) || (credSite && credSite.vps_ssh_port) || 22,
+          user: (vpsRow && vpsRow.ssh_user) || (credSite && credSite.vps_ssh_user) || 'root',
+          pass: (vpsRow && vpsRow.ssh_pass) || (credSite && credSite.vps_ssh_pass) || null,
+          key:  (vpsRow && vpsRow.ssh_key)  || (credSite && credSite.vps_ssh_key)  || null,
+        };
+
+        let vpsUnreachable = false;
+        let remoteWarning = null;
+        let purgedCount = 0;
+
+        if (attachedSites.length) {
+          if (!creds.pass && !creds.key) {
+            vpsUnreachable = true;
+            remoteWarning = 'missing SSH credentials';
+            emit('⚠ Missing SSH credentials for VPS — skipping remote purge, unlinking panel DB only', 'warn');
+          } else {
+            emit(`$ ssh ${creds.user}@${creds.host}:${creds.port}`, 'cmd');
+          }
+
+          for (let i = 0; i < attachedSites.length; i++) {
+            const w = attachedSites[i];
+            const siteSlug = w.demo_slug || (w.name || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+            const { domainRows, domainNames } = await collectWebsiteDomains(db, w.id, w);
+            emit(`── [${i + 1}/${attachedSites.length}] Purging ${w.name || siteSlug} ──`, 'cmd');
+
+            if (!vpsUnreachable && creds.pass || (!vpsUnreachable && creds.key)) {
+              try {
+                const purgeRes = await purgeWebsiteFromVps({
+                  ...creds,
+                  slug: siteSlug,
+                  domains: domainNames,
+                  skipSlugFiles: false,
+                  onLog: (line, lvl) => emit(line, lvl),
+                });
+                if (purgeRes.cleaned) {
+                  purgedCount++;
+                } else if (purgeRes.reason) {
+                  remoteWarning = purgeRes.reason;
+                  emit(`⚠ ${purgeRes.reason}`, 'warn');
+                }
+              } catch (sshErr) {
+                vpsUnreachable = true;
+                remoteWarning = sshErr.message || 'VPS unreachable';
+                emit(`⚠ VPS ${host} unreachable (${remoteWarning}) — falling back to panel DB cleanup`, 'warn');
+              }
+            }
+
+            // Step back attached VPS domain rows so DomainMonitor stops probing a removed site
+            for (const d of domainRows) {
+              if (['live', 'vps_configured', 'ssl_issued'].includes(d.status)) {
+                const nextStatus = d.cf_zone_id ? 'nameservers_active' : 'pending_nameservers';
+                await db.run(
+                  `UPDATE domains SET status = ?, uptime_ok = NULL, ssl_status = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+                  [nextStatus, d.id]
+                );
+              }
+            }
+          }
+
+          const ids = attachedSites.map(s => s.id);
+          const placeholders = ids.map(() => '?').join(',');
+          await db.run(
+            `UPDATE websites
+                SET vps_host = NULL, vps_ssh_pass = NULL, vps_ssh_key = NULL, vps_id = NULL,
+                    deploy_status = 'not_deployed'
+              WHERE id IN (${placeholders})`,
+            ids
+          );
+          emit(`✓ Unlinked ${attachedSites.length} website(s) in panel database`, 'ok');
+        }
+
+        if (vpsRow) {
+          await db.run(`DELETE FROM vpses WHERE id = ?`, [vpsRow.id]);
+          emit(`✓ Deleted VPS ${host} from server registry`, 'ok');
+        }
+
+        await writeAudit(req, `Removed VPS ${host}${attachedSites.length ? ` (detached ${attachedSites.length} website${attachedSites.length !== 1 ? 's' : ''}, purged ${purgedCount})` : ''}`, 'vps', {
+          vps_id: vpsRow?.id || null,
+          host,
+          sites: attachedSites.map(s => ({ id: s.id, name: s.name })),
+          purged_count: purgedCount,
+          warning: remoteWarning,
+        });
+
+        metricsCache.clear();
+        _hostState.delete(host);
+
+        {
+          const actor = await actorLabel(req.user.id);
+          const targetOwner = vpsRow?.owner_id || req.user.id;
+          notifyOwnerAndGods(null, targetOwner, {
+            type: 'warning', event: 'vps_removed',
+            title: 'VPS Removed',
+            message: `${actor} removed VPS ${host}${attachedSites.length ? ` (${attachedSites.length} site${attachedSites.length !== 1 ? 's' : ''} detached)` : ''}.`,
+            link: '/vps',
+          }, { actorId: req.user.id });
+        }
+
+        session.status = 'done';
+        sessionEmit(session, {
+          type: 'done',
+          ok: true,
+          warning: remoteWarning || null,
+          message: remoteWarning
+            ? `✓ VPS ${host} removed from panel (remote skipped: ${remoteWarning})`
+            : `✓ VPS ${host} purged and removed from panel`,
+        });
+      } catch (err) {
+        session.status = 'error';
+        sessionEmit(session, { type: 'error', message: err.message || 'Remove failed' });
       }
-      // Now safe to remove the registry row. ON DELETE SET NULL would clear
-      // vps_id anyway, but we just handled it explicitly above.
-      await db.run(`DELETE FROM vpses WHERE id = ?`, [vpsRow.id]);
-      await writeAudit(req, `Removed VPS ${host}${sitesUpdated ? ` (detached from ${sitesUpdated} website${sitesUpdated !== 1 ? 's' : ''})` : ''}`, 'vps', { vps_id: vpsRow.id, host, sites: attached });
-    } else {
-      // Legacy path — no registry row, fall back to the old strip.
-      const sites = req.effectiveUserId != null
-        ? await db.all(`SELECT id, name FROM websites WHERE vps_host = ? AND owner_id = ?`, [host, req.effectiveUserId])
-        : await db.all(`SELECT id, name FROM websites WHERE vps_host = ?`, [host]);
-      if (!sites.length) return res.status(404).json({ error: 'no VPS with that host' });
-      const ids = sites.map(s => s.id);
-      const placeholders = ids.map(() => '?').join(',');
-      await db.run(
-        `UPDATE websites
-            SET vps_host = NULL, vps_ssh_pass = NULL, vps_ssh_key = NULL, vps_id = NULL
-          WHERE id IN (${placeholders})`,
-        ids
-      );
-      sitesUpdated = sites.length;
-      await writeAudit(req, `Removed VPS ${host} from ${sites.length} website${sites.length !== 1 ? 's' : ''} (legacy)`, 'vps', { host, sites });
-    }
-
-    metricsCache.clear();
-    _hostState.delete(host);
-
-    {
-      const actor = await actorLabel(req.user.id);
-      const targetOwner = vpsRow?.owner_id || req.user.id;
-      notifyOwnerAndGods(null, targetOwner, {
-        type: 'warning', event: 'vps_removed',
-        title: 'VPS Removed',
-        message: `${actor} removed VPS ${host}${sitesUpdated ? ` (${sitesUpdated} site${sitesUpdated !== 1 ? 's' : ''} detached)` : ''}.`,
-        link: '/vps',
-      }, { actorId: req.user.id });
-    }
-
-    res.json({ ok: true, target: 'vps', host, sites_updated: sitesUpdated });
+    })();
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    if (!res.headersSent) res.status(500).json({ error: e.message });
   }
 });
 
 // ─── POST /detach-site ─────────────────────────────────────────────────────
-// Purges the website's files, antibot service, and nginx/SSL configs from
-// the remote VPS (with graceful fallback if the VPS is offline), then
-// unassigns the website in the panel database.
+// Streams remote SSH cleanup (files, antibot service, nginx/SSL configs) via SSE
+// with graceful fallback if the VPS is offline, then unassigns the website in DB.
 router.post('/detach-site', requireAction('vps', 'control'), async (req, res) => {
   const { website_id } = req.body || {};
   if (!website_id) return res.status(400).json({ error: 'website_id required' });
@@ -1239,66 +1324,105 @@ router.post('/detach-site', requireAction('vps', 'control'), async (req, res) =>
     const creds = await resolveWebsiteVpsCreds(db, w);
     const { domainRows, domainNames } = await collectWebsiteDomains(db, website_id, w);
     const skipSlugFiles = creds ? await hasSiblingWithSameSlug(db, website_id, siteSlug, w.vps_id, creds.host) : false;
-
-    let remoteCleaned = false;
-    let remoteWarning = null;
-    if (creds && creds.host) {
-      try {
-        const purgeRes = await purgeWebsiteFromVps({
-          ...creds,
-          slug: siteSlug,
-          domains: domainNames,
-          skipSlugFiles,
-        });
-        remoteCleaned = !!purgeRes.cleaned;
-        if (!remoteCleaned && purgeRes.reason) remoteWarning = purgeRes.reason;
-      } catch (sshErr) {
-        remoteWarning = sshErr.message || 'VPS unreachable';
-      }
-    }
-
-    await db.run(
-      `UPDATE websites
-          SET vps_id = NULL, vps_host = NULL, vps_ssh_pass = NULL, vps_ssh_key = NULL,
-              deploy_status = 'not_deployed'
-        WHERE id = ?`,
-      [website_id]
-    );
-
-    // Step back attached VPS domain rows so DomainMonitor doesn't fire false Down alerts
-    for (const d of domainRows) {
-      if (['live', 'vps_configured', 'ssl_issued'].includes(d.status)) {
-        const nextStatus = d.cf_zone_id ? 'nameservers_active' : 'pending_nameservers';
-        await db.run(
-          `UPDATE domains SET status = ?, uptime_ok = NULL, ssl_status = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-          [nextStatus, d.id]
-        );
-      }
-    }
-
     const targetHost = (creds && creds.host) || w.vps_host || '';
-    await writeAudit(req, `Detached website ${w.name || siteSlug} from VPS ${targetHost}${remoteCleaned ? ' (purged remote files)' : ' (DB unlink only)'}`, 'vps', {
-      website_id,
-      name: w.name,
-      slug: siteSlug,
-      vps_id: w.vps_id,
-      vps_host: targetHost,
-      remote_cleaned: remoteCleaned,
-      warning: remoteWarning,
-      domains_cleaned: domainNames,
-    });
 
-    if (w.owner_id && w.owner_id !== req.user.id) {
-      createNotification(null, w.owner_id, {
-        type: 'warning', title: 'Website Detached',
-        message: `"${w.name || siteSlug}" was removed from VPS ${targetHost} by Outlaws Team`,
-      }).catch(() => {});
-    }
+    const session = createSession('detach-site', req.user?.id);
+    const emit = (msg, level = 'info') => sessionEmit(session, { type: 'log', message: msg, level: level === 'success' ? 'ok' : level });
 
-    metricsCache.clear();
-    res.json({ ok: true, remote_cleaned: remoteCleaned, warning: remoteWarning });
+    res.json({ ok: true, session_id: session.id, host: targetHost });
+
+    (async () => {
+      try {
+        emit(`Removing "${w.name || siteSlug}" from VPS ${targetHost || '(unknown)'}…`);
+        let remoteCleaned = false;
+        let remoteWarning = null;
+
+        if (creds && creds.host) {
+          if (!creds.pass && !creds.key) {
+            remoteWarning = 'missing SSH credentials';
+            emit('⚠ Missing SSH credentials — skipping remote purge, will unlink in panel DB', 'warn');
+          } else {
+            emit(`$ ssh ${creds.user || 'root'}@${creds.host}:${creds.port || 22}`, 'cmd');
+            try {
+              const purgeRes = await purgeWebsiteFromVps({
+                ...creds,
+                slug: siteSlug,
+                domains: domainNames,
+                skipSlugFiles,
+                onLog: (line, lvl) => emit(line, lvl),
+              });
+              remoteCleaned = !!purgeRes.cleaned;
+              if (!remoteCleaned && purgeRes.reason) {
+                remoteWarning = purgeRes.reason;
+                emit(`⚠ ${purgeRes.reason}`, 'warn');
+              }
+            } catch (sshErr) {
+              remoteWarning = sshErr.message || 'VPS unreachable';
+              emit(`⚠ Remote cleanup skipped (${remoteWarning}) — falling back to panel DB unlink`, 'warn');
+            }
+          }
+        }
+
+        await db.run(
+          `UPDATE websites
+              SET vps_id = NULL, vps_host = NULL, vps_ssh_pass = NULL, vps_ssh_key = NULL,
+                  deploy_status = 'not_deployed'
+            WHERE id = ?`,
+          [website_id]
+        );
+        emit(`✓ Unlinked "${w.name || siteSlug}" from VPS in panel database`, 'ok');
+
+        let steppedBack = 0;
+        for (const d of domainRows) {
+          if (['live', 'vps_configured', 'ssl_issued'].includes(d.status)) {
+            const nextStatus = d.cf_zone_id ? 'nameservers_active' : 'pending_nameservers';
+            await db.run(
+              `UPDATE domains SET status = ?, uptime_ok = NULL, ssl_status = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+              [nextStatus, d.id]
+            );
+            steppedBack++;
+          }
+        }
+        if (steppedBack) {
+          emit(`✓ Reset ${steppedBack} linked domain(s) to pending status`, 'ok');
+        }
+
+        await writeAudit(req, `Detached website ${w.name || siteSlug} from VPS ${targetHost}${remoteCleaned ? ' (purged remote files)' : ' (DB unlink only)'}`, 'vps', {
+          website_id,
+          name: w.name,
+          slug: siteSlug,
+          vps_id: w.vps_id,
+          vps_host: targetHost,
+          remote_cleaned: remoteCleaned,
+          warning: remoteWarning,
+          domains_cleaned: domainNames,
+        });
+
+        if (w.owner_id && w.owner_id !== req.user.id) {
+          createNotification(null, w.owner_id, {
+            type: 'warning', title: 'Website Detached',
+            message: `"${w.name || siteSlug}" was removed from VPS ${targetHost} by Outlaws Team`,
+          }).catch(() => {});
+        }
+
+        metricsCache.clear();
+        session.status = 'done';
+        sessionEmit(session, {
+          type: 'done',
+          ok: true,
+          remote_cleaned: remoteCleaned,
+          warning: remoteWarning,
+          message: remoteWarning
+            ? `✓ Unlinked "${w.name || siteSlug}" in panel (remote skipped: ${remoteWarning})`
+            : `✓ Purged and removed "${w.name || siteSlug}" from ${targetHost}`,
+        });
+      } catch (err) {
+        session.status = 'error';
+        sessionEmit(session, { type: 'error', message: err.message || 'Detach failed' });
+      }
+    })();
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    if (!res.headersSent) res.status(500).json({ error: e.message });
   }
 });
 

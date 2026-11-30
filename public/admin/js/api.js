@@ -527,8 +527,9 @@ class ALPApi {
     return this._put(`/api/websites/${websiteId}`, data);
   }
 
-  deleteWebsite(websiteId) {
-    return this._delete(`/api/websites/${websiteId}`);
+  deleteWebsite(websiteId, opts = {}) {
+    const q = opts.stream ? '?stream=1' : '';
+    return this._delete(`/api/websites/${websiteId}${q}`);
   }
 
   deleteWebsiteFiles(websiteId) {
@@ -757,24 +758,30 @@ class ALPApi {
     return this._post('/api/domains/adopt', { website_id: websiteId, domain });
   }
 
-  setDomainWebsite(id, websiteId) {
-    return this._put(`/api/domains/${id}/website`, { website_id: websiteId || null });
+  setDomainWebsite(id, websiteId, opts = {}) {
+    const q = opts.stream ? '?stream=1' : '';
+    return this._put(`/api/domains/${id}/website${q}`, {
+      website_id: websiteId || null,
+      stream: !!opts.stream,
+    });
   }
 
   importDomains(domains) {
     return this._post('/api/domains/import', { domains });
   }
 
-  deleteManagedDomain(id) {
-    return this._delete(`/api/domains/${id}`);
+  deleteManagedDomain(id, opts = {}) {
+    const q = opts.stream ? '?stream=1' : '';
+    return this._delete(`/api/domains/${id}${q}`);
   }
 
   recheckDomain(id) {
     return this._post(`/api/domains/${id}/recheck`);
   }
 
-  reconfigureDomain(id) {
-    return this._post(`/api/domains/${id}/reconfigure`);
+  reconfigureDomain(id, opts = {}) {
+    const q = opts.stream ? '?stream=1' : '';
+    return this._post(`/api/domains/${id}/reconfigure${q}`, { stream: !!opts.stream });
   }
 
   overrideDomainStatus(id, status, note) {

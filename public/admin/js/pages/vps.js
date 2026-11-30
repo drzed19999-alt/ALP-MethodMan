@@ -21,7 +21,7 @@ const VpsPage = (() => {
   let _domains = [];
   let _destroyed = false;
   let _pollTimer = null;
-  let _healthStream = null;
+  let _activeStreamHandle = null;
   let _actionTermEl = null;
   let _abort = null;
   let _closeSiteActionPop = null;
@@ -43,6 +43,10 @@ const VpsPage = (() => {
           </div>
           <div class="vps2-header-actions">
             <span id="vps2-last-updated" class="vps2-last-updated"></span>
+            <button id="vps2-health-btn" class="btn btn-secondary vps2-btn-sm" title="SSH into every server and stream live health diagnostics">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              Health Audit
+            </button>
             <button id="vps2-refresh-btn" class="btn btn-secondary vps2-btn-sm">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
               Refresh
@@ -480,6 +484,7 @@ const VpsPage = (() => {
     const signal = _abort.signal;
 
     document.getElementById('vps2-refresh-btn')?.addEventListener('click', () => loadMetrics({ fresh: true }), { signal });
+    document.getElementById('vps2-health-btn')?.addEventListener('click', runAllVpsHealthAudit, { signal });
 
     const addBtn  = document.getElementById('vps2-add-btn');
     const addMenu = document.getElementById('vps2-add-menu');
@@ -524,7 +529,7 @@ const VpsPage = (() => {
     stopPolling();
     if (_closeSiteActionPop) { try { _closeSiteActionPop(); } catch (_) {} _closeSiteActionPop = null; }
     if (_abort) { try { _abort.abort(); } catch (_) {} _abort = null; }
-    if (_healthStream) { try { _healthStream.close(); } catch (_) {} _healthStream = null; }
+    if (_activeStreamHandle) { try { _activeStreamHandle.close(); } catch (_) {} _activeStreamHandle = null; }
   }
 
   function startPolling() {
@@ -1026,16 +1031,25 @@ const VpsPage = (() => {
     });
     if (!ok) return;
     try {
-      window.showToast(`Removing ${siteName} from ${host}…`, 'info');
       const resp = await window.ALPApi._request('POST', '/api/vps-dashboard/detach-site', { website_id: websiteId });
-      if (resp && resp.warning) {
-        window.showToast(`${siteName} unlinked in panel — remote cleanup skipped (${resp.warning})`, 'warning');
-      } else {
-        window.showToast(`${siteName} purged and removed from ${host}`, 'success');
-      }
       if (closeParent) closeParent();
-      await loadContext();
-      await loadMetrics({ fresh: true });
+      if (resp && resp.session_id) {
+        openTerminalStream(resp.session_id, `Removing ${siteName} from ${host}`, {
+          subtitle: 'Purging remote files, antibot service, nginx/SSL configs & unlinking panel DB',
+          onDone: () => {
+            loadContext();
+            loadMetrics({ fresh: true });
+          },
+        });
+      } else {
+        if (resp && resp.warning) {
+          window.showToast(`${siteName} unlinked in panel — remote cleanup skipped (${resp.warning})`, 'warning');
+        } else {
+          window.showToast(`${siteName} purged and removed from ${host}`, 'success');
+        }
+        await loadContext();
+        await loadMetrics({ fresh: true });
+      }
     } catch (e) {
       window.showToast('Detach failed: ' + e.message, 'error');
     }
@@ -1128,12 +1142,15 @@ const VpsPage = (() => {
           target_vps_id: Number(vpsId),
         });
         if (resp.session_id) {
-          openTerminalStream(resp.session_id, `Deploying ${siteName} → ${host}`);
-          if (window.showToast) window.showToast(`Deploying ${siteName} to ${host} — watch terminal`, 'info');
+          openTerminalStream(resp.session_id, `Deploying ${siteName} → ${host}`, {
+            subtitle: 'Syncing files, antibot, nginx, SSL & DNS',
+            onDone: () => { loadContext(); loadMetrics({ fresh: true }); },
+          });
         } else {
           if (window.showToast) window.showToast(resp.message || `Deployed ${siteName} to ${host}`, 'success');
+          loadContext();
+          loadMetrics({ fresh: true });
         }
-        setTimeout(() => { loadContext(); loadMetrics({ fresh: true }); }, 3000);
       } catch (e) {
         window.showToast(`Deploy failed: ${e.message}`, 'error');
       }
@@ -1190,12 +1207,24 @@ const VpsPage = (() => {
     const ok = await _typeToConfirm({ host, isPanel, affected });
     if (!ok) return;
 
-    const loading = window.ALPLoading.action(btn, 'Removing…');
+    const loading = window.ALPLoading.action(btn, isPanel ? 'Detaching…' : 'Purging…');
     try {
-      await window.ALPApi._request('POST', '/api/vps-dashboard/remove', { host, is_panel: !!isPanel });
-      window.showToast(`VPS ${host} removed from panel`, 'success');
-      await loadContext();
-      await loadMetrics({ fresh: true });
+      const resp = await window.ALPApi._request('POST', '/api/vps-dashboard/remove', { host, is_panel: !!isPanel });
+      if (resp && resp.session_id) {
+        openTerminalStream(resp.session_id, `Removing VPS ${host}`, {
+          subtitle: affected.length
+            ? `Purging ${affected.length} website(s) & removing server from panel`
+            : 'Removing server from panel registry',
+          onDone: () => {
+            loadContext();
+            loadMetrics({ fresh: true });
+          },
+        });
+      } else {
+        window.showToast(`VPS ${host} removed from panel`, 'success');
+        await loadContext();
+        await loadMetrics({ fresh: true });
+      }
     } catch (e) {
       window.showToast('Remove failed: ' + e.message, 'error');
     }
@@ -1210,7 +1239,7 @@ const VpsPage = (() => {
       overlay.className = 'vps2-modal-overlay';
       const sitesHtml = affected.length
         ? `<div style="margin:12px 0 0;padding:10px 12px;background:rgba(217,119,6,.1);border:1px solid rgba(217,119,6,.28);border-radius:8px;font-size:12px;color:var(--color-warning);">
-             <div style="font-weight:700;margin-bottom:4px;">${affected.length} website${affected.length !== 1 ? 's' : ''} will be detached:</div>
+             <div style="font-weight:700;margin-bottom:4px;">${affected.length} website${affected.length !== 1 ? 's' : ''} will be ${isPanel ? 'detached' : 'purged on the server & unlinked'}:</div>
              <div>${affected.map(s => esc(s.name || s.slug)).join(', ')}</div>
            </div>`
         : '';
@@ -1219,6 +1248,12 @@ const VpsPage = (() => {
              ⚠ This is the <strong>panel VPS</strong>. Deploys and panel actions will stop working until you reconfigure it.
            </div>`
         : '';
+      const subText = isPanel
+        ? 'Detaches the panel VPS from settings. The remote box itself is not touched.'
+        : 'Purges attached websites on the remote server and removes the VPS from the panel.';
+      const bodyExplain = isPanel
+        ? 'Type the VPS host below to confirm. This clears the panel VPS settings without modifying the running panel server.'
+        : 'Type the VPS host below to confirm. This will SSH into the server to stop & delete deployed files (<code>/var/www/…</code>), antibot services, and nginx/SSL configs for attached websites (falling back to DB-only unlink if offline). Your master <code>xPages/</code> files stay untouched.';
       overlay.innerHTML = `
         <div class="vps2-modal vps2-modal--danger" style="max-width:480px;">
           <div class="vps2-modal-hdr">
@@ -1227,14 +1262,14 @@ const VpsPage = (() => {
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--color-danger)" stroke-width="2.2"><path d="M12 9v4M12 17h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
               </div>
               <div>
-                <div class="vps2-modal-title" style="color:var(--color-danger);">Remove VPS</div>
-                <div class="vps2-modal-sub">This detaches it from the panel. The remote box is not touched.</div>
+                <div class="vps2-modal-title" style="color:var(--color-danger);">${isPanel ? 'Detach Panel VPS' : 'Purge & Remove VPS'}</div>
+                <div class="vps2-modal-sub">${subText}</div>
               </div>
             </div>
           </div>
           <div class="vps2-modal-body">
             <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.55;">
-              Type the VPS host below to confirm. This clears the SSH config from every website using it${isPanel ? ' or from panel settings' : ''} — nginx and antibot on the remote server keep running until you tear them down manually.
+              ${bodyExplain}
             </div>
             ${sitesHtml}
             ${panelWarn}
@@ -1246,7 +1281,7 @@ const VpsPage = (() => {
           </div>
           <div class="vps2-modal-ftr">
             <button type="button" id="vps2-rm-cancel" class="btn btn-secondary">Cancel</button>
-            <button type="button" id="vps2-rm-confirm" class="btn btn-danger-solid" disabled style="opacity:.45;cursor:not-allowed;">Remove VPS</button>
+            <button type="button" id="vps2-rm-confirm" class="btn btn-danger-solid" disabled style="opacity:.45;cursor:not-allowed;">${isPanel ? 'Detach Panel VPS' : 'Purge & Remove'}</button>
           </div>
         </div>
       `;
@@ -1333,54 +1368,44 @@ const VpsPage = (() => {
     try {
       const resp = await window.ALPApi._request('POST', '/api/vps-dashboard/action', { target, action, website_id, host });
       if (!resp?.session_id) throw new Error('no session id returned');
-      openTerminalStream(resp.session_id, label);
-      if (action === 'deploy' || action === 'sync-content') {
-        setTimeout(() => loadMetrics({ fresh: true }), 3000);
-      }
+      openTerminalStream(resp.session_id, label, {
+        onDone: () => {
+          if (action === 'deploy' || action === 'sync-content') {
+            loadMetrics({ fresh: true });
+          }
+        },
+      });
     } catch (e) {
       window.showToast(`${action} failed: ${e.message}`, 'error');
     }
   }
 
-  // ── Terminal modal overlay ────────────────────────────────────────────────
-
-  let _termModal = null;
-
-  function _createTermModal(label) {
-    if (_termModal) { _termModal.remove(); _termModal = null; }
-    if (_healthStream) { try { _healthStream.close(); } catch (_) {} _healthStream = null; }
-
-    const overlay = document.createElement('div');
-    overlay.className = 'vps2-term-modal-overlay';
-    overlay.innerHTML = `
-      <div class="vps2-term-modal">
-        <div class="vps2-term-modal-header">
-          <span class="vps2-term-modal-label">${esc(label)}</span>
-          <button type="button" class="vps2-term-modal-close">×</button>
-        </div>
-        <div class="vps2-term-modal-body"></div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-    _termModal = overlay;
-
-    const close = () => {
-      if (_healthStream) { try { _healthStream.close(); } catch (_) {} _healthStream = null; }
-      overlay.remove();
-      _termModal = null;
-    };
-    overlay.querySelector('.vps2-term-modal-close').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-    const escHandler = (e) => { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', escHandler); } };
-    document.addEventListener('keydown', escHandler);
-
-    return overlay.querySelector('.vps2-term-modal-body');
+  async function runAllVpsHealthAudit() {
+    const btn = document.getElementById('vps2-health-btn');
+    const loading = btn ? window.ALPLoading.action(btn, 'Starting…') : { stop: () => {} };
+    try {
+      const resp = await window.ALPApi._request('POST', '/api/website-deploy/vps-health');
+      if (!resp?.session_id) throw new Error('no session id returned');
+      openTerminalStream(resp.session_id, 'All-Server SSH Health Audit', {
+        subtitle: 'Checking uptime, disk, RAM, nginx & antibot services across registered servers',
+        onDone: () => loadMetrics({ fresh: true }),
+      });
+    } catch (e) {
+      window.showToast('Health audit failed: ' + e.message, 'error');
+    } finally {
+      loading.stop();
+    }
   }
 
+  // ── Shared AlpTerminal modal wrappers ─────────────────────────────────────
+
   function showTerminalOutput(label, resp) {
-    const container = _createTermModal(label);
-    const term = window.AlpTerminal.mount(container, { title: label });
-    term.setStatus('ok');
+    const modal = window.AlpTerminal.openModal({
+      title: label,
+      initialNote: resp && resp.ok === false ? 'Action returned errors' : 'Command output',
+    });
+    const term = modal.term;
+    term.setStatus(resp && resp.ok === false ? 'error' : 'ok');
     const body = [];
     if (resp && resp.output != null) body.push(resp.output);
     if (resp && resp.stdout)         body.push(resp.stdout);
@@ -1388,31 +1413,34 @@ const VpsPage = (() => {
     if (!body.length && resp && resp.ok === false) body.push('Action failed.');
     (body.join('\n\n') || '(no output)').split(/\r?\n/).forEach(line => term.log(line));
     if (resp && resp.truncated) term.log('… output truncated to 32 KB', { level: 'warn' });
+    modal.markFinished(resp?.ok !== false, resp?.ok === false ? 'Finished with warnings' : 'Output captured');
     _actionTermEl = term;
   }
 
-  function openTerminalStream(sessionId, label) {
-    const container = _createTermModal(label);
-    const term = window.AlpTerminal.mount(container, { title: label });
-    term.setStatus('running');
-    _actionTermEl = term;
-
-    const token = window.ALPAuth?.getToken();
-    const url = `${window.location.origin}/api/deploy/stream?id=${sessionId}&token=${encodeURIComponent(token || '')}`;
-    _healthStream = new EventSource(url);
-
-    _healthStream.onmessage = (e) => {
-      try {
-        const evt = JSON.parse(e.data);
-        if (evt.type === 'log') term.log(evt.message);
-        else if (evt.type === 'done')  { term.setStatus('ok');    term.log(evt.message || 'done', { level: 'ok' }); _healthStream.close(); _healthStream = null; }
-        else if (evt.type === 'error') { term.setStatus('error'); term.log(evt.message || 'error', { level: 'error' }); _healthStream.close(); _healthStream = null; }
-      } catch (_) {}
-    };
-    _healthStream.onerror = () => {
-      term.log('Stream disconnected', { level: 'warn' });
-      if (_healthStream) { try { _healthStream.close(); } catch (_) {} _healthStream = null; }
-    };
+  function openTerminalStream(sessionId, label, opts = {}) {
+    if (_activeStreamHandle) {
+      try { _activeStreamHandle.close(); } catch (_) {}
+      _activeStreamHandle = null;
+    }
+    const handle = window.AlpTerminal.streamModal({
+      sessionId,
+      title: label,
+      subtitle: opts.subtitle,
+      steps: opts.steps,
+      onDone: (evt) => {
+        if (!_destroyed && typeof opts.onDone === 'function') opts.onDone(evt);
+      },
+      onError: (evt) => {
+        if (!_destroyed && typeof opts.onError === 'function') opts.onError(evt);
+        else if (!_destroyed && typeof opts.onDone === 'function') opts.onDone(evt);
+      },
+      onClose: () => {
+        if (_activeStreamHandle === handle) _activeStreamHandle = null;
+      },
+    });
+    _activeStreamHandle = handle;
+    _actionTermEl = handle.term;
+    return handle;
   }
 
   // ── Helpers ──────────────────────────────────────────────────────────────
@@ -1756,12 +1784,15 @@ const VpsPage = (() => {
           label: label || null,
         });
         if (resp.session_id) {
-          openTerminalStream(resp.session_id, `Provisioning ${host}`);
-          if (window.showToast) window.showToast(`Setting up ${host} — watch terminal for progress`, 'info');
+          openTerminalStream(resp.session_id, `Provisioning ${host}`, {
+            subtitle: 'Installing nginx & configuring standalone VPS',
+            onDone: async () => { await loadContext(); await loadMetrics({ fresh: true }); },
+          });
         } else {
           if (window.showToast) window.showToast('Standalone VPS added', 'success');
+          await loadContext();
+          await loadMetrics({ fresh: true });
         }
-        setTimeout(async () => { await loadContext(); await loadMetrics({ fresh: true }); }, 3000);
       },
     });
     ctx.modal.querySelectorAll('input[name="svps-auth"]').forEach(r => {
@@ -1805,12 +1836,15 @@ const VpsPage = (() => {
           target_vps_id: Number(targetVpsId),
         });
         if (resp.session_id) {
-          openTerminalStream(resp.session_id, `Moving ${siteName} → ${targetLabel}`);
-          if (window.showToast) window.showToast(`Moving ${siteName} to ${resp.host} — watch terminal for progress`, 'info');
+          openTerminalStream(resp.session_id, `Moving ${siteName} → ${targetLabel}`, {
+            subtitle: 'Deploying files, antibot, SSL, DNS & purging previous server',
+            onDone: () => { loadContext(); loadMetrics({ fresh: true }); },
+          });
         } else {
           if (window.showToast) window.showToast(`Moved ${siteName} to ${resp.host}`, 'success');
+          loadContext();
+          loadMetrics({ fresh: true });
         }
-        setTimeout(() => { loadContext(); loadMetrics({ fresh: true }); }, 3000);
       },
     });
     // Upgrade the VPS target picker into a searchable combobox with rich items

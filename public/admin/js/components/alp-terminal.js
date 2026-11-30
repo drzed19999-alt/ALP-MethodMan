@@ -29,6 +29,56 @@ window.AlpTerminal = (function () {
     error:    '#ff5f57',
   };
 
+  const BADGE_LABELS = {
+    idle:     'IDLE',
+    running:  'RUNNING',
+    ok:       'DONE',
+    error:    'FAILED',
+  };
+
+  const MAX_DOM_LINES = 1500;
+  const MAX_RAW_LINES = 3000;
+
+  let _activeModal = null;
+
+  function inferLevel(trimmed) {
+    if (!trimmed) return 'info';
+    if (trimmed.startsWith('✓') || /✓$/.test(trimmed) || /^(ok|done|success)\b[:! ]?/i.test(trimmed)) return 'ok';
+    if (trimmed.startsWith('⚠') || /^(warn|warning|skip|skipped)\b[:! ]?/i.test(trimmed)) return 'warn';
+    if (trimmed.startsWith('✗') || /^(error:|fatal:|failed\b)/i.test(trimmed)) return 'error';
+    if (trimmed.startsWith('$ ') || trimmed.startsWith('── ') || trimmed.startsWith('▸ ') || /^\[(\d+\/\d+|step)\]/i.test(trimmed)) return 'cmd';
+    return 'info';
+  }
+
+  function normalizeLevel(lvl) {
+    if (!lvl) return null;
+    if (lvl === 'success') return 'ok';
+    if (lvl === 'warning') return 'warn';
+    return lvl;
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+    }
+    return fallbackCopy(text);
+  }
+
+  function fallbackCopy(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      return Promise.resolve();
+    } catch (_) {
+      return Promise.reject();
+    }
+  }
+
   /**
    * Render + mount a terminal into `containerEl`. Returns a handle.
    */
@@ -48,22 +98,43 @@ window.AlpTerminal = (function () {
             <span class="alp-term-dot" style="background:#28c840"></span>
           </div>
           <span class="alp-term-title">${title}</span>
-          <span class="alp-term-status" data-status="idle" style="background:${STATUS_COLORS.idle};"></span>
+          <div class="alp-term-hdr-right">
+            <span class="alp-term-elapsed" style="display:none;">0.0s</span>
+            <span class="alp-term-badge" data-state="idle">
+              <span class="alp-term-status" data-status="idle" style="background:${STATUS_COLORS.idle};"></span>
+              <span class="alp-term-badge-txt">IDLE</span>
+            </span>
+            <button type="button" class="alp-term-copy-btn" title="Copy terminal output">Copy</button>
+          </div>
         </div>
         <div class="alp-term-main${hasSteps ? ' has-steps' : ''}">
           ${stepsHtml}
-          <div class="alp-term-log" role="log" aria-live="polite"></div>
+          <div class="alp-term-log-wrap">
+            <div class="alp-term-log" role="log" aria-live="polite"></div>
+            <button type="button" class="alp-term-jump" style="display:none;">↓ Jump to live</button>
+          </div>
         </div>
         <div class="alp-term-summary" style="display:none;"></div>
       </div>
     `;
 
-    const root    = containerEl.querySelector('.alp-term');
-    const logEl   = root.querySelector('.alp-term-log');
-    const titleEl = root.querySelector('.alp-term-title');
-    const statusEl = root.querySelector('.alp-term-status');
-    const summaryEl = root.querySelector('.alp-term-summary');
-    const stepsEl = root.querySelector('.alp-term-steps');
+    const root       = containerEl.querySelector('.alp-term');
+    const mainEl     = root.querySelector('.alp-term-main');
+    const logEl      = root.querySelector('.alp-term-log');
+    const titleEl    = root.querySelector('.alp-term-title');
+    const elapsedEl  = root.querySelector('.alp-term-elapsed');
+    const badgeEl    = root.querySelector('.alp-term-badge');
+    const badgeTxtEl = root.querySelector('.alp-term-badge-txt');
+    const statusEl   = root.querySelector('.alp-term-status');
+    const copyBtn    = root.querySelector('.alp-term-copy-btn');
+    const jumpBtn    = root.querySelector('.alp-term-jump');
+    const summaryEl  = root.querySelector('.alp-term-summary');
+    let   stepsEl    = root.querySelector('.alp-term-steps');
+
+    const rawLines = [];
+    let _startedAt = null;
+    let _timerId   = null;
+    let _copyTimeout = null;
 
     function stepHtml(s) {
       const label = esc(s.label || s.id);
@@ -74,27 +145,113 @@ window.AlpTerminal = (function () {
       </div>`;
     }
 
-    /**
-     * Append one log line.
-     * @param {string} line
-     * @param {{color?:string, level?:'info'|'warn'|'error'|'ok'}} [opts]
-     */
-    function log(line, opts) {
-      opts = opts || {};
-      const level = opts.level || 'info';
-      const row = document.createElement('div');
-      row.className = 'alp-term-line alp-term-line--' + level;
-      // Use CSS custom property instead of inline color:... so theme-light.css
-      // attribute selectors never darken terminal lines on the dark background.
-      if (opts.color) row.style.setProperty('--term-line-color', String(opts.color));
-      row.textContent = String(line);
-      logEl.appendChild(row);
-      // Auto-scroll if user is near the bottom
-      const nearBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 60;
-      if (nearBottom) logEl.scrollTop = logEl.scrollHeight;
+    function stopTimer() {
+      if (_timerId) { clearInterval(_timerId); _timerId = null; }
     }
 
-    function clear() { logEl.innerHTML = ''; if (summaryEl) { summaryEl.style.display = 'none'; summaryEl.textContent = ''; } }
+    function startTimer() {
+      stopTimer();
+      _startedAt = Date.now();
+      if (elapsedEl) {
+        elapsedEl.textContent = '0.0s';
+        elapsedEl.style.display = 'inline-block';
+      }
+      _timerId = setInterval(() => {
+        if (!_startedAt || !elapsedEl) return;
+        elapsedEl.textContent = ((Date.now() - _startedAt) / 1000).toFixed(1) + 's';
+      }, 200);
+    }
+
+    function isNearBottom() {
+      return (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) < 60;
+    }
+
+    logEl.addEventListener('scroll', () => {
+      if (!jumpBtn) return;
+      jumpBtn.style.display = isNearBottom() ? 'none' : 'inline-flex';
+    }, { passive: true });
+
+    if (jumpBtn) {
+      jumpBtn.addEventListener('click', () => {
+        logEl.scrollTop = logEl.scrollHeight;
+        jumpBtn.style.display = 'none';
+      });
+    }
+
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        copyText(rawLines.join('\n')).then(() => {
+          copyBtn.textContent = '✓ Copied';
+          copyBtn.classList.add('copied');
+          if (_copyTimeout) clearTimeout(_copyTimeout);
+          _copyTimeout = setTimeout(() => {
+            copyBtn.textContent = 'Copy';
+            copyBtn.classList.remove('copied');
+          }, 1500);
+        }).catch(() => {});
+      });
+    }
+
+    /**
+     * Append one or more log lines (multi-line strings are split automatically).
+     * @param {string} line
+     * @param {{color?:string, level?:'info'|'warn'|'error'|'ok'|'cmd'|'success'}} [lineOpts]
+     */
+    function log(line, lineOpts) {
+      lineOpts = lineOpts || {};
+      const str = String(line == null ? '' : line);
+      const chunks = str.split(/\r?\n/);
+      const nearBottom = isNearBottom();
+      const explicitLevel = normalizeLevel(lineOpts.level);
+
+      for (let i = 0; i < chunks.length; i++) {
+        const text = chunks[i];
+        // Skip trailing empty chunk if original string ended with a single newline
+        if (i === chunks.length - 1 && chunks.length > 1 && text === '') continue;
+
+        rawLines.push(text);
+        if (rawLines.length > MAX_RAW_LINES) rawLines.shift();
+
+        const level = explicitLevel || (lineOpts.color ? 'info' : inferLevel(text.trim()));
+        const row = document.createElement('div');
+        row.className = 'alp-term-line alp-term-line--' + level;
+        // Use CSS custom property instead of inline color:... so theme-light.css
+        // attribute selectors never darken terminal lines on the dark background.
+        if (lineOpts.color) row.style.setProperty('--term-line-color', String(lineOpts.color));
+        row.textContent = text;
+        logEl.appendChild(row);
+      }
+
+      while (logEl.childElementCount > MAX_DOM_LINES && logEl.firstChild) {
+        logEl.removeChild(logEl.firstChild);
+      }
+
+      if (nearBottom) {
+        logEl.scrollTop = logEl.scrollHeight;
+        if (jumpBtn) jumpBtn.style.display = 'none';
+      } else if (jumpBtn) {
+        jumpBtn.style.display = 'inline-flex';
+      }
+    }
+
+    function clear() {
+      rawLines.length = 0;
+      logEl.innerHTML = '';
+      if (jumpBtn) jumpBtn.style.display = 'none';
+      if (summaryEl) { summaryEl.style.display = 'none'; summaryEl.textContent = ''; }
+      stopTimer();
+      _startedAt = null;
+      if (elapsedEl) { elapsedEl.style.display = 'none'; elapsedEl.textContent = '0.0s'; }
+    }
+
+    function ensureStepsEl() {
+      if (stepsEl) return stepsEl;
+      stepsEl = document.createElement('div');
+      stepsEl.className = 'alp-term-steps';
+      mainEl.insertBefore(stepsEl, mainEl.firstChild);
+      mainEl.classList.add('has-steps');
+      return stepsEl;
+    }
 
     function setStep(id, state) {
       if (!stepsEl) return;
@@ -104,27 +261,213 @@ window.AlpTerminal = (function () {
       el.classList.add('alp-term-step--' + state);
     }
 
+    function upsertStep(id, label, state) {
+      const container = ensureStepsEl();
+      let el = container.querySelector(`[data-step="${CSS.escape(String(id))}"]`);
+      if (!el) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = stepHtml({ id, label: label || id, state: state || 'pending' });
+        el = tmp.firstElementChild;
+        container.appendChild(el);
+      } else {
+        if (label) {
+          const lbl = el.querySelector('.alp-term-step-label');
+          if (lbl) lbl.textContent = String(label);
+        }
+        if (state) setStep(id, state);
+      }
+    }
+
     function setStatus(state) {
-      const color = STATUS_COLORS[state] || STATUS_COLORS.idle;
+      const s = state || 'idle';
+      const color = STATUS_COLORS[s] || STATUS_COLORS.idle;
       statusEl.style.background = color;
-      statusEl.dataset.status = state;
-      if (state === 'running') statusEl.classList.add('alp-term-status--pulse');
-      else statusEl.classList.remove('alp-term-status--pulse');
+      statusEl.dataset.status = s;
+      if (badgeEl) badgeEl.dataset.state = s;
+      if (badgeTxtEl) badgeTxtEl.textContent = BADGE_LABELS[s] || s.toUpperCase();
+      if (s === 'running') {
+        statusEl.classList.add('alp-term-status--pulse');
+        if (!_timerId) startTimer();
+      } else {
+        statusEl.classList.remove('alp-term-status--pulse');
+        stopTimer();
+        if (_startedAt && elapsedEl) {
+          elapsedEl.textContent = ((Date.now() - _startedAt) / 1000).toFixed(1) + 's';
+          elapsedEl.style.display = 'inline-block';
+        }
+      }
     }
 
     function setTitle(t) { titleEl.textContent = String(t); }
 
-    function done(opts) {
-      opts = opts || {};
-      setStatus(opts.ok === false ? 'error' : 'ok');
-      if (opts.summary != null) {
-        summaryEl.textContent = String(opts.summary);
+    function done(doneOpts) {
+      doneOpts = doneOpts || {};
+      setStatus(doneOpts.ok === false ? 'error' : 'ok');
+      if (doneOpts.summary != null) {
+        summaryEl.textContent = String(doneOpts.summary);
         summaryEl.style.display = 'block';
       }
     }
 
-    return { root, log, clear, setStep, setStatus, setTitle, done };
+    function destroy() {
+      stopTimer();
+      if (_copyTimeout) { clearTimeout(_copyTimeout); _copyTimeout = null; }
+    }
+
+    return { root, log, clear, setStep, upsertStep, setStatus, setTitle, done, destroy };
   }
 
-  return { mount };
+  /**
+   * Open a standalone dark/light-aware terminal modal.
+   * Returns { term, close, overlay, setFooterNote, markFinished }.
+   */
+  function openModal(opts) {
+    opts = opts || {};
+    if (_activeModal) {
+      try { _activeModal.close(); } catch (_) {}
+      _activeModal = null;
+    }
+
+    const overlay = document.createElement('div');
+    overlay.className = 'alp-term-modal-overlay';
+    overlay.innerHTML = `
+      <div class="alp-term-modal" role="dialog" aria-modal="true">
+        <div class="alp-term-modal-hdr">
+          <div style="min-width:0;">
+            <div class="alp-term-modal-title">${esc(opts.title || 'Terminal')}</div>
+            ${opts.subtitle ? `<div class="alp-term-modal-sub">${esc(opts.subtitle)}</div>` : ''}
+          </div>
+          <button type="button" class="alp-term-modal-close" aria-label="Close">×</button>
+        </div>
+        <div class="alp-term-modal-body"></div>
+        <div class="alp-term-modal-ftr">
+          <span class="alp-term-modal-note">${esc(opts.initialNote || 'Ready')}</span>
+          <button type="button" class="btn btn-secondary alp-term-modal-done-btn">Close</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const bodyEl   = overlay.querySelector('.alp-term-modal-body');
+    const noteEl   = overlay.querySelector('.alp-term-modal-note');
+    const doneBtn  = overlay.querySelector('.alp-term-modal-done-btn');
+    const closeBtn = overlay.querySelector('.alp-term-modal-close');
+
+    const term = mount(bodyEl, {
+      title: opts.termTitle || opts.title || 'Output',
+      steps: opts.steps,
+    });
+
+    let closed = false;
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKey);
+      term.destroy();
+      overlay.remove();
+      if (_activeModal && _activeModal.overlay === overlay) _activeModal = null;
+      if (typeof opts.onClose === 'function') {
+        try { opts.onClose(); } catch (_) {}
+      }
+    };
+
+    closeBtn.addEventListener('click', close);
+    doneBtn.addEventListener('click', close);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+    document.addEventListener('keydown', onKey);
+
+    function setFooterNote(text) {
+      if (noteEl) noteEl.textContent = String(text || '');
+    }
+
+    function markFinished(ok, note) {
+      if (noteEl && note != null) noteEl.textContent = String(note);
+      if (doneBtn) {
+        doneBtn.textContent = 'Done';
+        doneBtn.className = ok === false ? 'btn btn-danger alp-term-modal-done-btn' : 'btn btn-primary alp-term-modal-done-btn';
+      }
+    }
+
+    const handle = { term, close, overlay, setFooterNote, markFinished };
+    _activeModal = handle;
+    return handle;
+  }
+
+  /**
+   * Open a terminal modal connected via SSE to `/api/deploy/stream`.
+   * Options: { sessionId, title, subtitle, steps, onDone, onError, onClose }
+   */
+  function streamModal(opts) {
+    opts = opts || {};
+    let es = null;
+    let finished = false;
+
+    const modal = openModal({
+      title: opts.title || 'Live Operation',
+      subtitle: opts.subtitle,
+      steps: opts.steps,
+      initialNote: 'Streaming live output…',
+      onClose: () => {
+        if (es) { try { es.close(); } catch (_) {} es = null; }
+        if (typeof opts.onClose === 'function') opts.onClose();
+      },
+    });
+
+    const { term, close, markFinished } = modal;
+    term.setStatus('running');
+
+    const token = window.ALPAuth?.getToken?.() || '';
+    const url = `${window.location.origin}/api/deploy/stream?id=${encodeURIComponent(opts.sessionId || '')}&token=${encodeURIComponent(token)}`;
+    es = new EventSource(url);
+
+    const stopStream = () => {
+      if (es) { try { es.close(); } catch (_) {} es = null; }
+    };
+
+    es.onmessage = (e) => {
+      let evt;
+      try { evt = JSON.parse(e.data); } catch (_) { return; }
+      if (!evt || !evt.type) return;
+
+      if (evt.type === 'log') {
+        term.log(evt.message, evt.level ? { level: evt.level } : undefined);
+      } else if (evt.type === 'step') {
+        if (evt.id) term.upsertStep(evt.id, evt.label || evt.id, evt.state || 'running');
+        if (evt.label && evt.state !== 'done') term.log(`── ${evt.label} ──`, { level: 'cmd' });
+      } else if (evt.type === 'done') {
+        finished = true;
+        stopStream();
+        const isOk = evt.ok !== false && evt.success !== false;
+        const msg = evt.message || (isOk ? 'Operation completed' : 'Operation finished with errors');
+        if (evt.message) term.log(evt.message, { level: evt.warning ? 'warn' : (isOk ? 'ok' : 'error') });
+        term.done({ ok: isOk, summary: evt.summary || msg });
+        markFinished(isOk, evt.warning ? `Completed with notice: ${evt.warning}` : (isOk ? 'Completed' : 'Finished with errors'));
+        if (typeof opts.onDone === 'function') opts.onDone(evt);
+      } else if (evt.type === 'error') {
+        finished = true;
+        stopStream();
+        const msg = evt.message || 'Operation failed';
+        term.log(msg, { level: 'error' });
+        term.done({ ok: false, summary: msg });
+        markFinished(false, msg);
+        if (typeof opts.onError === 'function') opts.onError(evt);
+        else if (typeof opts.onDone === 'function') opts.onDone(evt);
+      }
+    };
+
+    es.onerror = () => {
+      if (finished) { stopStream(); return; }
+      finished = true;
+      stopStream();
+      term.log('Stream disconnected', { level: 'warn' });
+      term.done({ ok: false, summary: 'Stream disconnected' });
+      markFinished(false, 'Connection closed');
+      if (typeof opts.onError === 'function') opts.onError({ type: 'error', message: 'Stream disconnected' });
+    };
+
+    return { term, close, stopStream };
+  }
+
+  return { mount, openModal, streamModal };
 })();

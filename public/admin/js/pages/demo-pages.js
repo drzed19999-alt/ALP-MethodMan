@@ -1121,17 +1121,29 @@ const DemoPagesPage = (() => {
         title: 'Delete Site', type: 'danger', width: '480px',
         content: `<p style="font-size:14px;color:var(--text-secondary);margin:0 0 10px;">Permanently delete <strong style="color:var(--text-primary);">${esc(site.name)}</strong>?</p>
           <div style="background:rgba(239,68,68,.07);border:1px solid rgba(239,68,68,.15);border-radius:8px;padding:10px 12px;font-size:12px;color:#f87171;">
-            This will delete the site, all registered pages, and all session data. Files on disk are not removed. This cannot be undone.
+            This will delete the site, all registered pages, and all session data. If deployed to a VPS, its remote files, antibot service, and nginx/SSL configs will also be purged (local <code>xPages/</code> files stay untouched).
           </div>`,
         confirmText: 'Delete Site',
         onConfirm: async () => {
           try {
-            await window.ALPApi.deleteWebsite(siteId);
-            window.showToast(`Site "${site.name}" deleted`, 'success');
-            S().websites = S().websites.filter(w => String(w.id) !== String(siteId));
-            S().selectedWebsiteId = null;
-            showView('cards');
-            renderSiteCards();
+            const res = await window.ALPApi.deleteWebsite(siteId, { stream: true });
+            const finishUi = () => {
+              S().websites = S().websites.filter(w => String(w.id) !== String(siteId));
+              S().selectedWebsiteId = null;
+              showView('cards');
+              renderSiteCards();
+            };
+            if (res && res.session_id && window.AlpTerminal?.streamModal) {
+              window.AlpTerminal.streamModal({
+                sessionId: res.session_id,
+                title: `Deleting ${site.name}`,
+                subtitle: `Purging remote VPS${res.host ? ` (${res.host})` : ''} & panel records`,
+                onDone: finishUi,
+              });
+            } else {
+              window.showToast(`Site "${site.name}" deleted`, 'success');
+              finishUi();
+            }
           } catch (err) { window.showToast('Delete failed: ' + err.message, 'error'); }
         }
       });

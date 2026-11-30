@@ -551,13 +551,22 @@ const SettingsWebsites = (() => {
           window.showModal({
             title: 'Delete Website',
             type: 'danger',
-            content: '<p style="color:var(--text-secondary);">Are you sure? All sessions and data for this website will be lost.</p>',
+            content: '<p style="color:var(--text-secondary);">Are you sure? All sessions, panel records, and any deployed VPS files/antibot/nginx configs for this website will be removed.</p>',
             onConfirm: async () => {
               try {
-                await window.ALPApi.deleteWebsite(deleteBtn.dataset.id);
-                window.showToast('Website deleted', 'success');
-                await loadWebsitesCallback();
-              } catch (err) { window.showToast('Failed', 'error'); }
+                const res = await window.ALPApi.deleteWebsite(deleteBtn.dataset.id, { stream: true });
+                if (res && res.session_id && window.AlpTerminal?.streamModal) {
+                  window.AlpTerminal.streamModal({
+                    sessionId: res.session_id,
+                    title: 'Deleting Website',
+                    subtitle: `Purging remote VPS${res.host ? ` (${res.host})` : ''} & panel records`,
+                    onDone: async () => { await loadWebsitesCallback(); },
+                  });
+                } else {
+                  window.showToast('Website deleted', 'success');
+                  await loadWebsitesCallback();
+                }
+              } catch (err) { window.showToast('Failed: ' + (err.message || 'unknown'), 'error'); }
             }
           });
           return;

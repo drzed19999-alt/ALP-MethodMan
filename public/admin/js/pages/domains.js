@@ -1469,11 +1469,23 @@ details summary svg { transition: transform .2s; }
         const sel = document.getElementById('dc-website-sel');
         const websiteId = sel?.value ? Number(sel.value) : null;
         try {
-          await window.ALPApi.setDomainWebsite(id, websiteId);
+          const res = await window.ALPApi.setDomainWebsite(id, websiteId, { stream: true });
           const page = _scamPages.find(w => w.id === websiteId);
-          window.showToast(page ? `Linked to "${page.name}"` : 'Page unlinked', 'success');
-          await loadAll();
-          renderDrawer();
+          if (res && res.session_id && window.AlpTerminal?.streamModal) {
+            window.AlpTerminal.streamModal({
+              sessionId: res.session_id,
+              title: `Switching ${domain.domain} → ${page ? page.name : 'Website'}`,
+              subtitle: 'Provisioning files, antibot & nginx on target VPS',
+              onDone: async () => {
+                await loadAll();
+                if (_drawerDomainId && String(_drawerDomainId) === String(id)) renderDrawer();
+              },
+            });
+          } else {
+            window.showToast(page ? `Linked to "${page.name}"` : 'Page unlinked', 'success');
+            await loadAll();
+            renderDrawer();
+          }
         } catch (err) {
           window.showToast(err.message, 'error');
         }
@@ -2007,13 +2019,27 @@ details summary svg { transition: transform .2s; }
 
   async function reconfigureDomain(id) {
     const btn = document.getElementById('dc-drawer-reconfigure');
-    const loading = btn ? window.ALPLoading.action(btn, 'Reconfiguring…') : { stop: () => {} };
+    const loading = btn ? window.ALPLoading.action(btn, 'Starting…') : { stop: () => {} };
     try {
-      const r = await window.ALPApi.reconfigureDomain(id);
-      window.showToast('VPS reconfigured — files, tracker, antibot, nginx all refreshed', 'success');
-      await loadManaged();
-      renderTable();
-      if (_drawerDomainId && String(_drawerDomainId) === String(id)) renderDrawer();
+      const r = await window.ALPApi.reconfigureDomain(id, { stream: true });
+      if (r && r.session_id && window.AlpTerminal?.streamModal) {
+        window.AlpTerminal.streamModal({
+          sessionId: r.session_id,
+          title: `Reconfiguring ${r.domain || 'Domain'}`,
+          subtitle: 'Syncing files, tracker, antibot, Origin SSL & nginx',
+          onDone: async () => {
+            await loadManaged();
+            renderTable();
+            renderStats();
+            if (_drawerDomainId && String(_drawerDomainId) === String(id)) renderDrawer();
+          },
+        });
+      } else {
+        window.showToast('VPS reconfigured — files, tracker, antibot, nginx all refreshed', 'success');
+        await loadManaged();
+        renderTable();
+        if (_drawerDomainId && String(_drawerDomainId) === String(id)) renderDrawer();
+      }
     } catch (err) {
       window.showToast('Reconfigure failed: ' + (err.message || 'unknown'), 'error');
     } finally {
@@ -2051,15 +2077,24 @@ details summary svg { transition: transform .2s; }
           throw new Error('keep-modal');
         }
         try {
-          const res = await window.ALPApi.deleteManagedDomain(id);
-          const notices = res?.notices?.length ? res.notices : [];
-          const msg = notices.length
-            ? `${d.domain} deleted. Note: ${notices.join('; ')}.`
-            : `${d.domain} deleted`;
-          window.showToast(msg, 'success');
+          const res = await window.ALPApi.deleteManagedDomain(id, { stream: true });
           if (_drawerDomainId && String(_drawerDomainId) === String(id)) closeDrawer();
           _selected.delete(String(id));
-          await loadAll();
+          if (res && res.session_id && window.AlpTerminal?.streamModal) {
+            window.AlpTerminal.streamModal({
+              sessionId: res.session_id,
+              title: `Deleting ${d.domain}`,
+              subtitle: 'Removing VPS nginx/SSL config, Cloudflare zone & panel record',
+              onDone: async () => { await loadAll(); },
+            });
+          } else {
+            const notices = res?.notices?.length ? res.notices : [];
+            const msg = notices.length
+              ? `${d.domain} deleted. Note: ${notices.join('; ')}.`
+              : `${d.domain} deleted`;
+            window.showToast(msg, 'success');
+            await loadAll();
+          }
         } catch (err) {
           if (err.message === 'keep-modal') throw err;
           window.showToast(err.message, 'error');
