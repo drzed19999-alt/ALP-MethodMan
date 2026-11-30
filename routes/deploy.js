@@ -23,6 +23,14 @@ const { getAdapter }   = require('../database/adapter');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { writeAudit } = require('../services/audit');
 const { sshConnect, sshExec, sshExecStream } = require('../services/deploy/ssh');
+const {
+  sessions,
+  createSession,
+  sessionEmit,
+  getSession,
+  scheduleCleanup,
+  canAccessSession,
+} = require('../services/deploySession');
 
 // Loopback bypass — request originates from the same machine running the panel.
 // Used to let local dev tools (Claude Code, scripts) drive quick-sync without JWT.
@@ -43,40 +51,10 @@ router.use((req, res, next) => {
   return authenticateToken(req, res, next);
 });
 router.use((req, res, next) => {
-  if (req.path === '/stream') return next();
+  if (req.path === '/stream' || req.path === '/status') return next(); // /status enforces per-session ownership
   if (req.user?.username === 'system-loopback') return next();
   return requireRole('super_admin', 'god')(req, res, next);
 });
-
-// ─── In-memory deploy sessions ────────────────────────────────────────────────
-
-const sessions = new Map(); // deployId → DeploySession
-
-function createSession(type, ownerId = null) {
-  const id      = `${type}_${Date.now()}`;
-  const emitter = new EventEmitter();
-  const session = {
-    id,
-    type,
-    ownerId: ownerId != null ? Number(ownerId) : null,
-    status: 'running',
-    startedAt: Date.now(),
-    emitter,
-    logs: [],
-  };
-  sessions.set(id, session);
-  return session;
-}
-
-function sessionEmit(session, event) {
-  session.logs.push(event);
-  session.emitter.emit('e', event);
-}
-
-// Auto-clean finished sessions after 10 min
-function scheduleCleanup(id) {
-  setTimeout(() => sessions.delete(id), 10 * 60 * 1000);
-}
 
 // ─── Config helpers ───────────────────────────────────────────────────────────
 
@@ -188,28 +166,19 @@ router.get('/stream', (req, res) => {
     if (!decoded || uid == null) { res.status(401).end(); return; }
   } catch { res.status(401).end(); return; }
 
-  const session = sessions.get(req.query.id);
-  const isGodOrSuper = decoded.role === 'god' || decoded.role === 'super_admin';
-
-  if (session) {
-    const isPanelSession = session.ownerId == null && (String(session.type || '').startsWith('panel') || String(session.type || '').startsWith('deploy'));
-    if (isPanelSession) {
-      if (!isGodOrSuper) { res.status(403).end(); return; }
-    } else if (session.ownerId != null) {
-      if (!isGodOrSuper && Number(uid) !== Number(session.ownerId)) { res.status(403).end(); return; }
-    } else if (!isGodOrSuper) {
-      res.status(403).end();
-      return;
-    }
+  const session = getSession(req.query.id);
+  if (session && !canAccessSession(session, decoded)) {
+    res.status(403).end();
+    return;
   }
 
-  res.setHeader('Content-Type',   'text/event-stream');
-  res.setHeader('Cache-Control',  'no-cache');
+  res.setHeader('Content-Type',   'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control',  'no-cache, no-transform');
   res.setHeader('Connection',     'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
-  // Flush an immediate SSE comment so proxies (Cloudflare / nginx) open the stream right away
-  try { res.write(': connected\n\n'); } catch {}
+  // Flush 2 KB SSE comment padding so Cloudflare / nginx proxy buffers push headers + initial frames immediately
+  try { res.write(`: connected ${' '.repeat(2048)}\n\n`); } catch {}
 
   const send = (evt) => {
     try { res.write(`data: ${JSON.stringify(evt)}\n\n`); } catch {}
@@ -217,14 +186,15 @@ router.get('/stream', (req, res) => {
 
   if (!session) { send({ type: 'error', message: 'Stream session not found' }); return res.end(); }
 
-  // Replay buffered events
-  session.logs.forEach(send);
+  const since = Math.max(0, parseInt(req.query.since, 10) || 0);
+  // Replay buffered events from `since`
+  session.logs.slice(since).forEach(send);
 
   if (session.status !== 'running') return res.end();
 
   const hb = setInterval(() => {
     try { res.write(': ping\n\n'); } catch {}
-  }, 15000);
+  }, 12000);
 
   const cleanup = () => {
     clearInterval(hb);
@@ -240,6 +210,32 @@ router.get('/stream', (req, res) => {
   };
   session.emitter.on('e', onEvent);
   req.on('close', cleanup);
+});
+
+// ─── GET /api/deploy/status — Authenticated HTTP Polling Fallback ─────────────
+// Allows AlpTerminal to seamlessly continue reading live logs over standard
+// Bearer-authenticated JSON requests whenever a reverse proxy / Cloudflare /
+// HTTP2 edge buffers or resets EventSource connections.
+router.get('/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  const session = getSession(req.query.id);
+  if (!session) {
+    return res.status(404).json({ ok: false, error: 'Stream session not found', notFound: true });
+  }
+  if (!canAccessSession(session, req.user)) {
+    return res.status(403).json({ ok: false, error: 'Forbidden' });
+  }
+  const since = Math.max(0, parseInt(req.query.since, 10) || 0);
+  const logs = session.logs.slice(since);
+  return res.json({
+    ok: true,
+    id: session.id,
+    type: session.type,
+    status: session.status,
+    startedAt: session.startedAt,
+    logs,
+    nextSeq: session.logs.length,
+  });
 });
 
 // ─── GET /api/deploy/env ─────────────────────────────────────────────────────
@@ -566,6 +562,7 @@ async function runDeploy(session, user) {
     // ── 6. Restart PM2
     const s6 = step(`Restarting "${cfg.pm2Name}" via PM2`);
     emit({ type: 'restarting', message: `↻ Restarting PM2 "${cfg.pm2Name}"…` });
+    await new Promise(r => setTimeout(r, 500));
     const pm2Status = await sshExec(client, `pm2 describe ${cfg.pm2Name} 2>&1`);
     if (pm2Status.stdout.includes('status') && !pm2Status.stdout.includes('errored')) {
       await sshExecStream(client, `pm2 restart ${cfg.pm2Name} 2>&1`, log);

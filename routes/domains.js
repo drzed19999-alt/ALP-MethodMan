@@ -291,27 +291,7 @@ router.post('/check-all', requireAction('domains', 'recheck'), async (req, res) 
 
 const https = require('https');
 const http  = require('http');
-const deployRoute = require('./deploy');
-const domainSessions = deployRoute._sessions || (deployRoute._sessions = new Map());
-const { EventEmitter } = require('events');
-
-function _createDomainSession(type = 'domain_scan', ownerId = null) {
-  const id = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const emitter = new EventEmitter();
-  const session = {
-    id,
-    type,
-    ownerId: ownerId != null ? Number(ownerId) : null,
-    status: 'running',
-    startedAt: Date.now(),
-    emitter,
-    logs: [],
-  };
-  domainSessions.set(id, session);
-  setTimeout(() => domainSessions.delete(id), 10 * 60 * 1000);
-  return session;
-}
-function _scanEmit(s, evt) { s.logs.push(evt); s.emitter.emit('e', evt); }
+const { createSession: _createDomainSession, sessionEmit: _scanEmit } = require('../services/deploySession');
 
 router.post('/health-scan', requireAction('domains', 'health-scan'), async (req, res) => {
   const session = _createDomainSession('domain_scan', req.user?.id);

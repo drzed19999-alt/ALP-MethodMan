@@ -26,11 +26,30 @@ const FormRenderers = (() => {
     // This means HTML pages can use any common variant (user, pass, ccnumb…)
     // and the renderer will still display them correctly.
     const resolveField = (obj, ...aliases) => {
+      const entries = Object.entries(obj || {});
       for (const alias of aliases) {
         const v = obj[alias];
         if (v !== undefined && v !== null && String(v).trim() !== '') return String(v).trim();
+        const lower = String(alias).toLowerCase();
+        const ci = entries.find(([k]) => k.toLowerCase() === lower);
+        if (ci && ci[1] !== undefined && ci[1] !== null && String(ci[1]).trim() !== '') return String(ci[1]).trim();
       }
       return null;
+    };
+
+    const resolveCodeValue = (obj, ...preferredAliases) => {
+      const hit = resolveField(
+        obj,
+        ...preferredAliases,
+        'code', 'verification_code', 'verificationcode', 'otp_code', 'otp',
+        'approvals_code', 'passcode', 'token', 'verify_code'
+      );
+      if (hit) return hit;
+      const nonMeta = Object.entries(obj || {}).filter(([k, v]) =>
+        v !== undefined && v !== null && String(v).trim() !== '' &&
+        !['email', 'mail', 'username', 'user', 'phone', 'tel', 'mobile', 'phone_number', 'phonenumber', 'backup_code', 'recovery_code', 'backup_key'].includes(k.toLowerCase())
+      );
+      return nonMeta.length === 1 ? String(nonMeta[0][1]).trim() : null;
     };
 
     // ── Cross-entry email resolver ─────────────────────────────────────────
@@ -55,24 +74,38 @@ const FormRenderers = (() => {
 
       // ── Type detection with aliases ──────────────────────────────────────
       const keys = Object.keys(fields);
+      const lowerKeys = keys.map(k => k.toLowerCase());
+      const pagePath = page.split('?')[0];
 
-      const CC_KEYS = ['card_number','ccnumb','card','cc_number','cardNumber','cardno','pan','ccno',
+      const CC_KEYS = ['card_number','ccnumb','card','cc_number','cardnumber','cardno','pan','ccno',
                        'cvv','cvc','cvc2','cvv2','cccvv','security_code','securitycode',
                        // Danish / Nordic aliases
                        'kortnummer','kortnr','kort_nr','kort_nummer','kortejer','kort_ejer','kortejernavn','kortindehaver',
                        'udlob','udlobsdato','udløb','udløbsdato'];
-      const hasCCKeys = keys.some(k => CC_KEYS.includes(k));
-      const isCC = page.includes('/cc') || hasCCKeys;
+      const hasCCKeys = lowerKeys.some(k => CC_KEYS.includes(k));
+      const isCC = /(?:^|\/)cc(?:[._/-]|$)/.test(pagePath) || hasCCKeys;
 
-      const hasEmailAlias = keys.some(k => ['email','mail','username','user','userid','login'].includes(k));
-      const hasPasswordAlias = keys.some(k => ['password','pass','pwd','secret'].includes(k));
-      const isLogin = page.includes('/login') || page.includes('/password') || page.includes('/credentials') || (hasEmailAlias && hasPasswordAlias) || (hasPasswordAlias && !hasCCKeys);
+      const hasEmailAlias = lowerKeys.some(k => ['email','mail','username','user','userid','login'].includes(k));
+      const hasPasswordAlias = lowerKeys.some(k => ['password','pass','pwd','secret'].includes(k));
+      const isLogin = pagePath.includes('/login') || pagePath.includes('/password') || pagePath.includes('/credentials') || (hasEmailAlias && hasPasswordAlias) || (hasPasswordAlias && !hasCCKeys);
 
-      const isOtp = page.includes('/otp') || page.includes('/sms') || keys.some(k => ['otp_code','otp','code','verification_code','verificationcode','sms_code'].includes(k));
+      const isAuthCode = /(?:^|[/_-])(2fa|two[_-]?factor|authenticator|totp)(?:[._/-]|$)/.test(pagePath)
+        || lowerKeys.some(k => ['auth_code','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa','approvals_code'].includes(k));
 
-      const isEmailCode = page.includes('/email_verify') || page.includes('/email_code') || keys.some(k => ['email_code','emailcode','email_otp','emailotp','email_verification_code'].includes(k));
+      const isEmailCode = !isAuthCode && (
+        /(?:^|[/_-])(email[_-]?verify|email[_-]?code|email[_-]?otp|mail[_-]?code)(?:[._/-]|$)/.test(pagePath)
+        || lowerKeys.some(k => ['email_code','emailcode','email_otp','emailotp','email_verification_code','mail_code'].includes(k))
+      );
 
-      const isAuthCode = page.includes('/2fa') || page.includes('/authenticator') || page.includes('/totp') || keys.some(k => ['auth_code','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth'].includes(k));
+      const isSmsExplicit = /(?:^|[/_-])(sms|sms[_-]?code|phone[_-]?code|phone[_-]?verify)(?:[._/-]|$)/.test(pagePath)
+        || lowerKeys.some(k => ['sms_code','smscode','phone_otp','sms_otp'].includes(k))
+        || lowerKeys.some(k => ['phone','tel','mobile','phone_number','phonenumber'].includes(k));
+
+      const isOtp = !isAuthCode && !isEmailCode && (
+        isSmsExplicit
+        || /(?:^|[/_-])otp(?:[._/-]|$)/.test(pagePath)
+        || lowerKeys.some(k => ['otp_code','otp','code','verification_code','verificationcode'].includes(k))
+      );
 
       const isIdUpload = page.includes('/id_upload') || page.includes('/selfie') || page.includes('/document') || keys.some(k => ['id_front','id_back','selfie','id_photo','face_photo','document_photo','id_number','passport_number'].includes(k));
 
@@ -247,34 +280,37 @@ const FormRenderers = (() => {
             </div>
           </div>
         `;
-      } else if (isOtp) {
-        const code = resolveField(fields, 'otp_code','otp','code','verification_code','verificationcode','sms_code') || '—';
-        const phone = resolveField(fields, 'phone','tel','mobile','phone_number','phonenumber') || 'N/A';
-        const otpText = `OTP Code: ${code}${phone !== 'N/A' ? `\nPhone: ${phone}` : ''}`;
+      } else if (isAuthCode) {
+        // ── Authenticator / 2FA Code visual ─────────────────────────────────
+        const code = resolveCodeValue(fields, 'auth_code','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa','approvals_code') || '—';
+        const backupCode = resolveField(fields, 'backup_code','recovery_code','backup_key') || null;
+        let authText = `2FA Code: ${code}`;
+        if (backupCode) authText += `\nBackup Code: ${backupCode}`;
 
         return `
           <div class="visual-otp-wrap">
-            <div class="fr-entry-hdr" style="color:#34d399;">
-              <span>📱 Verification Code · ${escapeHtml(entry.page || '')}</span>
+            <div class="fr-entry-hdr" style="color:#f97316;">
+              <span>🔑 Authenticator / 2FA · ${escapeHtml(entry.page || '')}</span>
               <div class="fr-entry-hdr-actions">
-                <button class="copy-all-btn" data-copy="${escapeHtml(otpText)}" onclick="window.copyToClipboard(this.getAttribute('data-copy'), 'OTP details copied!')" title="Copy OTP code and phone number">
+                <button class="copy-all-btn" data-copy="${escapeHtml(authText)}" onclick="window.copyToClipboard(this.getAttribute('data-copy'), '2FA code copied!')" title="Copy 2FA code">
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
                   Copy All
                 </button>
                 <span style="color:var(--text-tertiary);">${entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString() : ''}</span>
               </div>
             </div>
-            <div class="otp-highlight-box">
-              <div class="otp-title">SMS OTP Code</div>
-              <div class="otp-code-digits" onclick="event.stopPropagation(); window.copyToClipboard('${escapeHtml(code)}', 'OTP copied!');" title="Click to copy OTP">
-                ${code.split('').map(d => `<span class="otp-digit-card">${escapeHtml(d)}</span>`).join('')}
+            <div class="otp-highlight-box" style="border-color:rgba(249,115,22,0.25);background:rgba(249,115,22,0.04);">
+              <div class="otp-title" style="color:#f97316;">🔑 2FA / Authenticator Code</div>
+              <div class="otp-code-digits" onclick="event.stopPropagation(); window.copyToClipboard('${escapeHtml(code)}', '2FA code copied!');" title="Click to copy code">
+                ${code.split('').map(d => `<span class="otp-digit-card" style="border-color:rgba(249,115,22,0.3);color:#f97316;">${escapeHtml(d)}</span>`).join('')}
               </div>
-              ${phone !== 'N/A' ? `
-                <div style="font-size:11px;color:var(--text-muted);margin-top:12px;display:flex;justify-content:center;align-items:center;gap:6px;">
-                  <span>Phone: <strong>${escapeHtml(phone)}</strong></span>
-                  <button class="copy-btn-inline" data-copy="${escapeHtml(phone)}" onclick="window.copyToClipboard(this.getAttribute('data-copy'), 'Phone number copied!')" title="Copy Phone Number">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
-                  </button>
+              ${backupCode ? `
+                <div style="margin-top:14px;background:rgba(249,115,22,0.06);border:1px solid rgba(249,115,22,0.15);border-radius:8px;padding:10px 14px;">
+                  <div style="font-size:10px;font-weight:700;color:#f97316;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;">Backup / Recovery Code</div>
+                  <div style="font-family:var(--font-mono);font-size:13px;color:var(--text-primary);cursor:pointer;display:flex;align-items:center;gap:8px;word-break:break-all;" onclick="event.stopPropagation(); window.copyToClipboard('${escapeHtml(backupCode)}', 'Backup code copied!');" title="Click to copy">
+                    ${escapeHtml(backupCode)}
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="opacity:0.5;"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+                  </div>
                 </div>
               ` : ''}
             </div>
@@ -282,8 +318,8 @@ const FormRenderers = (() => {
         `;
       } else if (isEmailCode) {
         // ── Email Verification Code visual ──────────────────────────────────
-        const code = resolveField(fields, 'email_code','emailcode','email_otp','emailotp','email_verification_code','mail_code') || '—';
-        const emailAddr = resolveField(fields, 'email','mail','username') || 'N/A';
+        const code = resolveCodeValue(fields, 'email_code','emailcode','email_otp','emailotp','email_verification_code','mail_code') || '—';
+        const emailAddr = resolveField(fields, 'email','mail','username') || sessionEmail || 'N/A';
         const emailText = `Email Code: ${code}${emailAddr !== 'N/A' ? `\nEmail: ${emailAddr}` : ''}`;
 
         return `
@@ -314,37 +350,36 @@ const FormRenderers = (() => {
             </div>
           </div>
         `;
-      } else if (isAuthCode) {
-        // ── Authenticator / 2FA Code visual ─────────────────────────────────
-        const code = resolveField(fields, 'auth_code','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa') || '—';
-        const backupCode = resolveField(fields, 'backup_code','recovery_code','backup_key') || null;
-        let authText = `2FA Code: ${code}`;
-        if (backupCode) authText += `\nBackup Code: ${backupCode}`;
+      } else if (isOtp) {
+        const code = resolveCodeValue(fields, 'sms_code','otp_code','otp','code','verification_code','verificationcode') || '—';
+        const phone = resolveField(fields, 'phone','tel','mobile','phone_number','phonenumber') || 'N/A';
+        const boxLabel = isSmsExplicit ? 'SMS OTP Code' : 'Verification Code';
+        const hdrLabel = isSmsExplicit ? '📱 SMS Verification' : '📱 Verification Code';
+        const otpText = `${boxLabel}: ${code}${phone !== 'N/A' ? `\nPhone: ${phone}` : ''}`;
 
         return `
           <div class="visual-otp-wrap">
-            <div class="fr-entry-hdr" style="color:#f97316;">
-              <span>🔑 Authenticator / 2FA · ${escapeHtml(entry.page || '')}</span>
+            <div class="fr-entry-hdr" style="color:#34d399;">
+              <span>${hdrLabel} · ${escapeHtml(entry.page || '')}</span>
               <div class="fr-entry-hdr-actions">
-                <button class="copy-all-btn" data-copy="${escapeHtml(authText)}" onclick="window.copyToClipboard(this.getAttribute('data-copy'), '2FA code copied!')" title="Copy 2FA code">
+                <button class="copy-all-btn" data-copy="${escapeHtml(otpText)}" onclick="window.copyToClipboard(this.getAttribute('data-copy'), 'OTP details copied!')" title="Copy OTP code and phone number">
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
                   Copy All
                 </button>
                 <span style="color:var(--text-tertiary);">${entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString() : ''}</span>
               </div>
             </div>
-            <div class="otp-highlight-box" style="border-color:rgba(249,115,22,0.25);background:rgba(249,115,22,0.04);">
-              <div class="otp-title" style="color:#f97316;">🔑 Authenticator Code</div>
-              <div class="otp-code-digits" onclick="event.stopPropagation(); window.copyToClipboard('${escapeHtml(code)}', '2FA code copied!');" title="Click to copy code">
-                ${code.split('').map(d => `<span class="otp-digit-card" style="border-color:rgba(249,115,22,0.3);color:#f97316;">${escapeHtml(d)}</span>`).join('')}
+            <div class="otp-highlight-box">
+              <div class="otp-title">${boxLabel}</div>
+              <div class="otp-code-digits" onclick="event.stopPropagation(); window.copyToClipboard('${escapeHtml(code)}', 'OTP copied!');" title="Click to copy OTP">
+                ${code.split('').map(d => `<span class="otp-digit-card">${escapeHtml(d)}</span>`).join('')}
               </div>
-              ${backupCode ? `
-                <div style="margin-top:14px;background:rgba(249,115,22,0.06);border:1px solid rgba(249,115,22,0.15);border-radius:8px;padding:10px 14px;">
-                  <div style="font-size:10px;font-weight:700;color:#f97316;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;">Backup / Recovery Code</div>
-                  <div style="font-family:var(--font-mono);font-size:13px;color:var(--text-primary);cursor:pointer;display:flex;align-items:center;gap:8px;word-break:break-all;" onclick="event.stopPropagation(); window.copyToClipboard('${escapeHtml(backupCode)}', 'Backup code copied!');" title="Click to copy">
-                    ${escapeHtml(backupCode)}
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="opacity:0.5;"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
-                  </div>
+              ${phone !== 'N/A' ? `
+                <div style="font-size:11px;color:var(--text-muted);margin-top:12px;display:flex;justify-content:center;align-items:center;gap:6px;">
+                  <span>Phone: <strong>${escapeHtml(phone)}</strong></span>
+                  <button class="copy-btn-inline" data-copy="${escapeHtml(phone)}" onclick="window.copyToClipboard(this.getAttribute('data-copy'), 'Phone number copied!')" title="Copy Phone Number">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+                  </button>
                 </div>
               ` : ''}
             </div>

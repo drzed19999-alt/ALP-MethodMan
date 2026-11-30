@@ -514,32 +514,8 @@ router.get('/:id/pages', requireRole('super_admin'), requireWebsiteAccess('param
   }
 });
 
-const { EventEmitter } = require('events');
-const deployRoute = require('./deploy');
+const { createSession: createWebsiteStreamSession, sessionEmit: websiteSessionEmit } = require('../services/deploySession');
 const { purgeWebsiteFromVps } = require('../services/vpsDomain');
-
-function createWebsiteStreamSession(type, ownerId = null) {
-  const sessions = deployRoute._sessions || (deployRoute._sessions = new Map());
-  const id = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const emitter = new EventEmitter();
-  const session = {
-    id,
-    type,
-    ownerId: ownerId != null ? Number(ownerId) : null,
-    status: 'running',
-    startedAt: Date.now(),
-    emitter,
-    logs: [],
-  };
-  sessions.set(id, session);
-  setTimeout(() => sessions.delete(id), 10 * 60 * 1000);
-  return session;
-}
-
-function websiteSessionEmit(session, evt) {
-  session.logs.push(evt);
-  session.emitter.emit('e', evt);
-}
 
 async function resolveWebsitePurgeContext(db, existing) {
   const siteSlug = existing.demo_slug || (existing.name || '').toLowerCase().replace(/[^a-z0-9-]/g, '');

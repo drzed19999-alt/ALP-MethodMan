@@ -320,6 +320,11 @@
 /* ── Redirect Modal Quick-Action Buttons ─────────────── */
 .redirect-modal-content { display: flex; flex-direction: column; gap: 0; }
 .redirect-pages-section { margin-bottom: 4px; }
+.redirect-pages-hdr {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.redirect-pages-hdr .redirect-pages-label { margin-bottom: 0; }
 .redirect-pages-label {
   font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase;
   letter-spacing: 0.6px; margin-bottom: 10px;

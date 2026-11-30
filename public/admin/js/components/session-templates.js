@@ -152,8 +152,17 @@ const SessionTemplates = (() => {
       'demo':          { icon: '🏠', name: 'Landing Page' },
       'hold':          { icon: '⏳', name: 'Hold Screen' },
       'processing':    { icon: '⏳', name: 'Processing Screen' },
+      '2fa_loading':   { icon: '⏳', name: '2FA Loading' },
+      'email_code_loading': { icon: '⏳', name: 'Email Code Loading' },
+      'sms_loading':   { icon: '⏳', name: 'SMS Loading' },
+      'otp_loading':   { icon: '⏳', name: 'OTP Loading' },
+      'login_loading': { icon: '⏳', name: 'Login Loading' },
     };
-    return map[seg] || { icon: '📍', name: seg || 'Unknown Page' };
+    if (map[seg]) return map[seg];
+    if (/(?:^|[-_])(loading|loader|wait|waiting|hold|standby|processing)$/.test(seg)) {
+      return { icon: '⏳', name: seg.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) };
+    }
+    return { icon: '📍', name: seg || 'Unknown Page' };
   }
 
   // Renders a website logo img if logo_url is set, else a coloured initial-letter badge
@@ -281,9 +290,12 @@ const SessionTemplates = (() => {
       return true;
     }
 
-    // Match any path segment that is a loading-type keyword
-    const seg = p.split('/').pop();
-    if (/^(loading|loader|wait|waiting|hold|holdscreen|please[-_]?wait|standby|processing|verifying|verify|check|checking)(.html)?$/.test(seg)) {
+    // Match any path segment that is or ends/starts with a loading-type keyword (e.g. 2fa_loading, email_code_loading)
+    const seg = p.split('/').pop().replace(/\.html$/, '');
+    if (/^(loading|loader|wait|waiting|hold|holdscreen|please[-_]?wait|standby|processing|verifying|checking)$/.test(seg)) {
+      return true;
+    }
+    if (/(?:^|[-_])(loading|loader|waiting|holdscreen|please[-_]?wait|standby|processing)(?:[-_]|$)/.test(seg)) {
       return true;
     }
 

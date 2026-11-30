@@ -35,34 +35,13 @@ function renderAntibot(panelUrl) {
   return tpl.replace(/__PANEL_URL__/g, panelUrl.replace(/\/$/, ''));
 }
 
-// Import in-memory session map from routes/deploy.js so /api/deploy/stream can find these sessions
-const deployRoute = require('./deploy');
-const sessions    = deployRoute._sessions || (deployRoute._sessions = new Map());
+// Share centralized SSE session store with routes/deploy.js
+const { sessions, createSession, sessionEmit } = require('../services/deploySession');
 
 router.use(authenticateToken);
 router.use(requireRole('super_admin', 'god'));
 
 const XPAGES_DIR = path.join(__dirname, '..', 'xPages');
-
-// ─── Session helpers (mirrors routes/deploy.js pattern) ─────────────────────
-
-function createSession(type, ownerId = null) {
-  const id      = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const emitter = new EventEmitter();
-  const session = {
-    id,
-    type,
-    ownerId: ownerId != null ? Number(ownerId) : null,
-    status: 'running',
-    startedAt: Date.now(),
-    emitter,
-    logs: [],
-  };
-  sessions.set(id, session);
-  setTimeout(() => sessions.delete(id), 10 * 60 * 1000);
-  return session;
-}
-function sessionEmit(s, evt) { s.logs.push(evt); s.emitter.emit('e', evt); }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 

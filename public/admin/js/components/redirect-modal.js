@@ -4,6 +4,16 @@
  */
 const SessionRedirectModal = (() => {
   async function show(sessionId) {
+    const hideLoadingCbHtml = (window.AlpCheckbox && window.AlpCheckbox.render)
+      ? window.AlpCheckbox.render({
+          id: 'modal-hide-loading-pages',
+          label: 'Hide loading pages',
+          checked: true,
+          size: 'sm',
+          title: 'Hide loading / hold transition screens from quick redirect buttons',
+        })
+      : `<label class="alp-checkbox alp-checkbox--sm"><input type="checkbox" id="modal-hide-loading-pages" class="alp-checkbox-input" checked /><span class="alp-checkbox-box" aria-hidden="true"><svg class="alp-checkbox-tick" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5 7.3 5.8 10.5 11.6 3.7"/></svg></span><span class="alp-checkbox-label">Hide loading pages</span></label>`;
+
     // Show modal immediately with loading state
     window.showModal({
       title: '↗ Redirect Session',
@@ -11,7 +21,10 @@ const SessionRedirectModal = (() => {
         <div class="redirect-modal-content">
           <div id="redirect-context-banner" class="redirect-context-banner" style="display:none;"></div>
           <div class="redirect-pages-section">
-            <div class="redirect-pages-label">Quick Redirect Pages</div>
+            <div class="redirect-pages-hdr">
+              <div class="redirect-pages-label">Quick Redirect Pages</div>
+              ${hideLoadingCbHtml}
+            </div>
             <div class="redirect-pages-grid" id="redirect-pages-grid">
               <div style="grid-column:1 / -1;text-align:center;padding:18px;color:var(--text-muted);font-size:12px;">Loading pages…</div>
             </div>
@@ -193,56 +206,82 @@ const SessionRedirectModal = (() => {
         kyc: '🪪'
       };
 
-      grid.innerHTML = pages.map(p => {
-        const icon = iconMap[p.form_type] || '📄';
-        // Build /demo/<slug>/<page> URL so redirects work for both domain & local routing.
-        // For domain-hosted sites, services/redirect.js strips the /demo/<slug>/ prefix.
-        let normalizedUrl = p.url.replace(/^\/demo\//, '/');
-        if (websiteSlug) {
-          // Extract just the page filename (strip any existing slug/path prefix)
-          const segments = normalizedUrl.split('/').filter(Boolean);
-          const pagePart = segments[segments.length - 1] || normalizedUrl;
-          // Always build as /demo/<slug>/<page> — backend strips for domain-hosted sites
-          if (!normalizedUrl.startsWith('/demo/' + websiteSlug + '/') && !normalizedUrl.startsWith('http')) {
-            normalizedUrl = '/demo/' + websiteSlug + '/' + pagePart;
-          }
-        }
-        const pClean = cleanPath(normalizedUrl);
-        const isSuggested = suggestedUrl && pClean === suggestedUrl;
-        return `
-          <button class="redirect-page-btn${isSuggested ? ' suggested' : ''}" data-url="${SessionTemplates.escapeHtml(normalizedUrl)}" title="${SessionTemplates.escapeHtml(normalizedUrl)}">
-            ${isSuggested ? '<span class="rctx-badge">✨ Recommended</span>' : ''}
-            <span class="redirect-page-icon">${icon}</span>
-            <span class="redirect-page-name">${SessionTemplates.escapeHtml(p.name)}</span>
-            <span class="redirect-page-url">${SessionTemplates.escapeHtml(normalizedUrl)}</span>
-          </button>
-        `;
-      }).join('');
+      const isPageLoadingItem = (p) => {
+        if (!p) return false;
+        if (p.form_type === 'loading') return true;
+        if (isLoadingPage(p.url || '', p.form_type)) return true;
+        if (/(?:^|[\s_-])(loading|loader|waiting|holdscreen|standby)(?:[\s_-]|$)/i.test(p.name || '')) return true;
+        return false;
+      };
 
-      // Wire up click handlers on page buttons
-      grid.querySelectorAll('.redirect-page-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const url = btn.dataset.url;
-          const pageName = btn.querySelector('.redirect-page-name')?.textContent || url;
-          // showModal replaces any open modal automatically — no need to close first
-          window.showModal({
-            title: '⚠️ Confirm Redirect',
-            content: `<p style="color:var(--text-secondary);font-size:14px;">Are you sure you want to redirect this session to:</p>
-              <div style="background:var(--bg-tertiary);border:1px solid var(--border-primary);border-radius:10px;padding:12px 16px;margin-top:10px;">
-                <div style="font-weight:600;color:var(--text-primary);font-size:14px;margin-bottom:4px;">${SessionTemplates.escapeHtml(pageName)}</div>
-                <div style="font-family:var(--font-mono);font-size:12px;color:var(--accent-primary);word-break:break-all;">${SessionTemplates.escapeHtml(url)}</div>
-              </div>`,
-            onConfirm: async () => {
-              try {
-                await window.ALPApi.redirectSession(sessionId, url);
-                window.showToast(`✅ Redirected to ${url}`, 'success');
-              } catch (err) {
-                window.showToast(`Redirect failed: ${err.message || 'Unknown error'}`, 'error');
-              }
+      const hideLoadingCb = document.getElementById('modal-hide-loading-pages');
+
+      const renderPageButtons = () => {
+        const hideLoading = hideLoadingCb ? hideLoadingCb.checked : true;
+        const visiblePages = hideLoading ? pages.filter(p => !isPageLoadingItem(p)) : pages;
+
+        if (visiblePages.length === 0) {
+          const hiddenCount = pages.length;
+          grid.innerHTML = `<div style="grid-column:1 / -1;text-align:center;padding:16px;color:var(--text-muted);font-size:12px;">${hiddenCount > 0 ? `All ${hiddenCount} loading page${hiddenCount > 1 ? 's' : ''} hidden — uncheck "Hide loading pages" to show` : 'No pages configured'}</div>`;
+          return;
+        }
+
+        grid.innerHTML = visiblePages.map(p => {
+          const icon = iconMap[p.form_type] || '📄';
+          // Build /demo/<slug>/<page> URL so redirects work for both domain & local routing.
+          // For domain-hosted sites, services/redirect.js strips the /demo/<slug>/ prefix.
+          let normalizedUrl = (p.url || '').replace(/^\/demo\//, '/');
+          if (websiteSlug) {
+            // Extract just the page filename (strip any existing slug/path prefix)
+            const segments = normalizedUrl.split('/').filter(Boolean);
+            const pagePart = segments[segments.length - 1] || normalizedUrl;
+            // Always build as /demo/<slug>/<page> — backend strips for domain-hosted sites
+            if (!normalizedUrl.startsWith('/demo/' + websiteSlug + '/') && !normalizedUrl.startsWith('http')) {
+              normalizedUrl = '/demo/' + websiteSlug + '/' + pagePart;
             }
+          }
+          const pClean = cleanPath(normalizedUrl);
+          const isSuggested = suggestedUrl && pClean === suggestedUrl;
+          return `
+            <button class="redirect-page-btn${isSuggested ? ' suggested' : ''}" data-url="${SessionTemplates.escapeHtml(normalizedUrl)}" title="${SessionTemplates.escapeHtml(normalizedUrl)}">
+              ${isSuggested ? '<span class="rctx-badge">✨ Recommended</span>' : ''}
+              <span class="redirect-page-icon">${icon}</span>
+              <span class="redirect-page-name">${SessionTemplates.escapeHtml(p.name)}</span>
+              <span class="redirect-page-url">${SessionTemplates.escapeHtml(normalizedUrl)}</span>
+            </button>
+          `;
+        }).join('');
+
+        // Wire up click handlers on page buttons
+        grid.querySelectorAll('.redirect-page-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const url = btn.dataset.url;
+            const pageName = btn.querySelector('.redirect-page-name')?.textContent || url;
+            // showModal replaces any open modal automatically — no need to close first
+            window.showModal({
+              title: '⚠️ Confirm Redirect',
+              content: `<p style="color:var(--text-secondary);font-size:14px;">Are you sure you want to redirect this session to:</p>
+                <div style="background:var(--bg-tertiary);border:1px solid var(--border-primary);border-radius:10px;padding:12px 16px;margin-top:10px;">
+                  <div style="font-weight:600;color:var(--text-primary);font-size:14px;margin-bottom:4px;">${SessionTemplates.escapeHtml(pageName)}</div>
+                  <div style="font-family:var(--font-mono);font-size:12px;color:var(--accent-primary);word-break:break-all;">${SessionTemplates.escapeHtml(url)}</div>
+                </div>`,
+              onConfirm: async () => {
+                try {
+                  await window.ALPApi.redirectSession(sessionId, url);
+                  window.showToast(`✅ Redirected to ${url}`, 'success');
+                } catch (err) {
+                  window.showToast(`Redirect failed: ${err.message || 'Unknown error'}`, 'error');
+                }
+              }
+            });
           });
         });
-      });
+      };
+
+      if (hideLoadingCb) {
+        hideLoadingCb.addEventListener('change', renderPageButtons);
+      }
+      renderPageButtons();
     } catch (err) {
       const grid = document.getElementById('redirect-pages-grid');
       if (grid) grid.innerHTML = `<div style="grid-column:1 / -1;text-align:center;padding:14px;color:var(--color-danger);font-size:12px;">Failed to load pages</div>`;

@@ -27,7 +27,7 @@ const CapturedDataPage = (() => {
             <div class="ph" style="--ph-accent:#ef4444;--ph-glow:rgba(239,68,68,0.5)">
               <div class="ph-eyebrow"><span class="ph-eyebrow-dot"></span>CAPTURES · INTERCEPT</div>
               <h1 class="ph-title"><span class="ph-title-glyph">⬡</span><span class="ph-title-text">Captures</span></h1>
-              <p class="ph-sub">Real-time aggregated feed of credentials, card details, and SMS OTP codes</p>
+              <p class="ph-sub">Real-time aggregated feed of credentials, card details, 2FA, email &amp; SMS verification codes</p>
             </div>
           </div>
         </div>
@@ -46,7 +46,7 @@ const CapturedDataPage = (() => {
               <button class="filter-tab active" data-filter="all">All</button>
               <button class="filter-tab" data-filter="cc">💳 Credit Cards</button>
               <button class="filter-tab" data-filter="login">🔐 Credentials</button>
-              <button class="filter-tab" data-filter="otp">📱 OTP / SMS</button>
+              <button class="filter-tab" data-filter="otp">🔑 Codes / OTP</button>
               <button class="filter-tab" data-filter="other">📝 Other Forms</button>
             </div>
           </div>
@@ -181,6 +181,8 @@ const CapturedDataPage = (() => {
         .captured-data-page .row-type-cc    { background:rgba(245,158,11,.12); color:var(--color-warning); border:1px solid rgba(245,158,11,.25); }
         .captured-data-page .row-type-login { background:rgba(59,130,246,.12); color:var(--color-info); border:1px solid rgba(59,130,246,.25); }
         .captured-data-page .row-type-otp   { background:rgba(16,185,129,.12); color:var(--color-success); border:1px solid rgba(16,185,129,.25); }
+        .captured-data-page .row-type-auth  { background:rgba(249,115,22,.12); color:#f97316; border:1px solid rgba(249,115,22,.28); }
+        .captured-data-page .row-type-email { background:rgba(6,182,212,.12); color:#06b6d4; border:1px solid rgba(6,182,212,.28); }
         .captured-data-page .row-type-other { background:var(--bg-tertiary); color:var(--text-secondary); border:1px solid var(--border-primary); }
         .captured-data-page .row-fields-summary { display:inline-block; vertical-align:middle; font-size:11.5px; color:var(--text-secondary); font-family:var(--font-mono); max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .captured-data-page .row-time { font-size:11px; color:var(--text-muted); white-space:nowrap; }
@@ -229,20 +231,39 @@ const CapturedDataPage = (() => {
           const page = (entry.page || '').toLowerCase();
           
           let type = 'other';
+          let subType = 'other';
           const keys = Object.keys(fields);
-          const hasCCKeys = keys.some(k => ['card_number', 'ccnumb', 'card', 'cc_number', 'cardNumber', 'cvv', 'cccvv', 'cvc', 'security_code'].includes(k));
-          if (page.includes('/cc') || hasCCKeys) {
+          const lowerKeys = keys.map(k => k.toLowerCase());
+          const pagePath = page.split('?')[0];
+          const hasCCKeys = lowerKeys.some(k => ['card_number', 'ccnumb', 'card', 'cc_number', 'cardnumber', 'cvv', 'cccvv', 'cvc', 'security_code'].includes(k));
+          const isAuthCode = /(?:^|[/_-])(2fa|two[_-]?factor|authenticator|totp)(?:[._/-]|$)/.test(pagePath)
+            || lowerKeys.some(k => ['auth_code','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa','approvals_code'].includes(k));
+          const isEmailCode = !isAuthCode && (
+            /(?:^|[/_-])(email[_-]?verify|email[_-]?code|email[_-]?otp|mail[_-]?code)(?:[._/-]|$)/.test(pagePath)
+            || lowerKeys.some(k => ['email_code','emailcode','email_otp','emailotp','email_verification_code','mail_code'].includes(k))
+          );
+          if (/(?:^|\/)cc(?:[._/-]|$)/.test(pagePath) || hasCCKeys) {
             type = 'cc';
-          } else if (page.includes('/login') || (keys.includes('email') && keys.includes('password')) || (keys.includes('username') && keys.includes('password'))) {
+            subType = 'cc';
+          } else if (pagePath.includes('/login') || lowerKeys.some(k => ['password','pass','pwd'].includes(k))) {
             type = 'login';
-          } else if (page.includes('/otp') || keys.includes('otp_code') || keys.includes('code')) {
+            subType = 'login';
+          } else if (isAuthCode) {
             type = 'otp';
+            subType = 'auth';
+          } else if (isEmailCode) {
+            type = 'otp';
+            subType = 'email';
+          } else if (/(?:^|[/_-])(otp|sms|phone[_-]?code)(?:[._/-]|$)/.test(pagePath) || lowerKeys.some(k => ['otp_code','otp','code','verification_code','verificationcode','sms_code'].includes(k))) {
+            type = 'otp';
+            subType = 'otp';
           }
 
           items.push({
             session: s,
             entry: entry,
             type: type,
+            subType: subType,
             timestamp: new Date(entry.timestamp || s.last_activity).getTime()
           });
         });
@@ -256,7 +277,9 @@ const CapturedDataPage = (() => {
   const TYPE_META = {
     cc:    { label: '💳 Card',       cls: 'row-type-cc'    },
     login: { label: '🔐 Login',      cls: 'row-type-login'  },
-    otp:   { label: '📱 OTP',        cls: 'row-type-otp'    },
+    otp:   { label: '📱 SMS / OTP',  cls: 'row-type-otp'    },
+    auth:  { label: '🔑 2FA',        cls: 'row-type-auth'   },
+    email: { label: '📧 Email Code', cls: 'row-type-email'  },
     other: { label: '📝 Form',       cls: 'row-type-other'  },
   };
 
@@ -305,7 +328,7 @@ const CapturedDataPage = (() => {
       const rows = filtered.map(item => {
         const s = item.session;
         const entry = item.entry;
-        const tm = TYPE_META[item.type] || TYPE_META.other;
+        const tm = TYPE_META[item.subType || item.type] || TYPE_META.other;
         const flagEmoji = s.country ? SessionTemplates.countryFlag(s.country) : '🌐';
         const timeStr = entry.timestamp
           ? new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })

@@ -1305,18 +1305,80 @@ const SettingsPage = (() => {
 
     function startSSEDeploy(deployId, title) {
       termShow(title);
-      const token = localStorage.getItem('alp_token') || sessionStorage.getItem('alp_token');
-      const es    = new EventSource(`/api/deploy/stream?id=${deployId}&token=${encodeURIComponent(token)}`);
-      es.onmessage = (evt) => {
-        try {
-          const msg = JSON.parse(evt.data);
-          if      (msg.type === 'step') termStep(msg.id, msg.label, msg.status);
-          else if (msg.type === 'log')  termLog(msg.line, msg.level);
-          else if (msg.type === 'done') { termFinish(msg.success, msg.duration); es.close(); }
-          else if (msg.type === 'error') { termLog(msg.message, 'error'); es.close(); }
-        } catch {}
+      const token = localStorage.getItem('alp_token') || sessionStorage.getItem('alp_token') || '';
+      const startedMs = Date.now();
+      let finished = false;
+      let restarting = false;
+      let nextSeq = 0;
+      const seenSeq = new Set();
+      let es = new EventSource(`/api/deploy/stream?id=${encodeURIComponent(deployId)}&token=${encodeURIComponent(token)}`);
+
+      const waitHealth = () => {
+        if (finished) return;
+        finished = true;
+        termLog('↻ Panel restarting — waiting for /api/health…', 'warning');
+        let tries = 0;
+        const tick = async () => {
+          tries++;
+          try {
+            const r = await fetch(`/api/health?t=${Date.now()}`, { cache: 'no-store' });
+            if (r.ok) {
+              termLog('✓ Panel restarted and back online!', 'success');
+              termFinish(true, ((Date.now() - startedMs) / 1000).toFixed(1));
+              return;
+            }
+          } catch {}
+          if (tries >= 25) {
+            termLog('⚠ Restart check timed out — refresh page to verify', 'warning');
+            termFinish(false, ((Date.now() - startedMs) / 1000).toFixed(1));
+            return;
+          }
+          setTimeout(tick, 1500);
+        };
+        setTimeout(tick, 1200);
       };
-      es.onerror = () => { termLog('Connection to deploy stream lost', 'error'); es.close(); };
+
+      const onMsg = (msg) => {
+        if (finished || !msg) return;
+        if (msg.seq != null) {
+          if (seenSeq.has(msg.seq)) return;
+          seenSeq.add(msg.seq);
+          if (msg.seq >= nextSeq) nextSeq = msg.seq + 1;
+        }
+        if      (msg.type === 'step') termStep(msg.id, msg.label, msg.status);
+        else if (msg.type === 'log')  termLog(msg.line ?? msg.message, msg.level);
+        else if (msg.type === 'restarting') { restarting = true; if (msg.message) termLog(msg.message, 'warning'); }
+        else if (msg.type === 'done') { finished = true; termFinish(msg.success !== false && msg.ok !== false, msg.duration || ((Date.now() - startedMs) / 1000).toFixed(1)); if (es) { es.close(); es = null; } }
+        else if (msg.type === 'error') { finished = true; termLog(msg.message, 'error'); termFinish(false, ((Date.now() - startedMs) / 1000).toFixed(1)); if (es) { es.close(); es = null; } }
+      };
+
+      es.onmessage = (evt) => {
+        try { onMsg(JSON.parse(evt.data)); } catch {}
+      };
+      es.onerror = async () => {
+        if (es) { es.close(); es = null; }
+        if (finished) return;
+        if (restarting) { waitHealth(); return; }
+        try {
+          const r = await fetch(`/api/deploy/status?id=${encodeURIComponent(deployId)}&since=${nextSeq}`, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            cache: 'no-store',
+          });
+          if (r.status === 404 || r.status >= 500) { waitHealth(); return; }
+          if (r.ok) {
+            const d = await r.json();
+            (d.logs || []).forEach(onMsg);
+            if (!finished && (d.status === 'done' || d.status === 'success')) {
+              onMsg({ type: 'done', success: true });
+              return;
+            }
+          }
+        } catch {
+          waitHealth();
+          return;
+        }
+        if (!finished) waitHealth();
+      };
     }
 
     // ── Setup Server button

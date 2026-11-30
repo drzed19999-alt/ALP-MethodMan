@@ -395,18 +395,36 @@ window.AlpTerminal = (function () {
   }
 
   /**
-   * Open a terminal modal connected via SSE to `/api/deploy/stream`.
-   * Options: { sessionId, title, subtitle, steps, onDone, onError, onClose }
+   * Open a terminal modal connected via SSE to `/api/deploy/stream` with
+   * automatic HTTP `/api/deploy/status` polling fallback + self-restart /
+   * DNS-cutover `/api/health` recovery so proxy resets or PM2 restarts never
+   * cause false "Stream disconnected" failures.
+   * Options: { sessionId, title, subtitle, steps, expectRestart, onDone, onError, onClose }
    */
   function streamModal(opts) {
     opts = opts || {};
     let es = null;
     let finished = false;
     let restarting = false;
+    let recoveringHealth = false;
     let healthTimer = null;
+    let pollTimer = null;
+    let pollInFlight = false;
+    let nextSeq = 0;
+    let netFailures = 0;
+    let notFoundCount = 0;
+    const seenSeq = new Set();
+
+    const sid = String(opts.sessionId || '');
+    const isPanelOp = Boolean(opts.expectRestart) || /^(panel_|deploy_|setup_|set-panel-vps)/.test(sid);
 
     const stopTimers = () => {
       if (healthTimer) { clearTimeout(healthTimer); healthTimer = null; }
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    };
+
+    const stopStream = () => {
+      if (es) { try { es.close(); } catch (_) {} es = null; }
     };
 
     const modal = openModal({
@@ -417,26 +435,82 @@ window.AlpTerminal = (function () {
       onClose: () => {
         finished = true;
         stopTimers();
-        if (es) { try { es.close(); } catch (_) {} es = null; }
+        stopStream();
         if (typeof opts.onClose === 'function') opts.onClose();
       },
     });
 
-    const { term, close, markFinished } = modal;
+    const { term, close, markFinished, setFooterNote } = modal;
     term.setStatus('running');
 
-    const token = window.ALPAuth?.getToken?.() || '';
-    const url = `${window.location.origin}/api/deploy/stream?id=${encodeURIComponent(opts.sessionId || '')}&token=${encodeURIComponent(token)}`;
-    es = new EventSource(url);
+    const token = window.ALPAuth?.getToken?.()
+      || localStorage.getItem('alp_token')
+      || sessionStorage.getItem('alp_token')
+      || '';
 
-    const stopStream = () => {
-      if (es) { try { es.close(); } catch (_) {} es = null; }
+    const startHealthRecovery = () => {
+      if (finished || recoveringHealth) return;
+      recoveringHealth = true;
+      stopStream();
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+
+      term.log('↻ Panel service restarting / switching — waiting for panel to come back online…', { level: 'cmd' });
+      setFooterNote('Waiting for panel health check…');
+
+      let attempts = 0;
+      let consecutiveOk = 0;
+      const maxAttempts = 30; // ~45s
+
+      const pollHealth = async () => {
+        if (finished) return;
+        if (modal.overlay && !document.body.contains(modal.overlay)) {
+          finished = true;
+          return;
+        }
+        attempts++;
+        try {
+          const res = await fetch(`${window.location.origin}/api/health?t=${Date.now()}`, { cache: 'no-store' });
+          if (res.ok) {
+            consecutiveOk++;
+            if (consecutiveOk >= 2) {
+              finished = true;
+              stopTimers();
+              term.log('✓ Panel is online and responding!', { level: 'ok' });
+              term.done({ ok: true, summary: 'Panel deployed and online' });
+              markFinished(true, 'Completed');
+              if (typeof opts.onDone === 'function') opts.onDone({ type: 'done', ok: true });
+              return;
+            }
+            healthTimer = setTimeout(pollHealth, 700);
+            return;
+          }
+          consecutiveOk = 0;
+        } catch (_) {
+          consecutiveOk = 0;
+        }
+
+        if (attempts >= maxAttempts) {
+          finished = true;
+          stopTimers();
+          term.log('⚠ Panel health check timed out after 45s — please refresh the page to verify', { level: 'warn' });
+          term.done({ ok: false, summary: 'Timed out waiting for panel health' });
+          markFinished(false, 'Timed out waiting for restart');
+          if (typeof opts.onError === 'function') opts.onError({ type: 'error', message: 'Restart check timed out' });
+          return;
+        }
+        healthTimer = setTimeout(pollHealth, 1500);
+      };
+
+      healthTimer = setTimeout(pollHealth, 1200);
     };
 
-    es.onmessage = (e) => {
-      let evt;
-      try { evt = JSON.parse(e.data); } catch (_) { return; }
-      if (!evt || !evt.type) return;
+    const handleEvent = (evt) => {
+      if (finished || !evt || !evt.type) return;
+      if (evt.seq != null) {
+        if (seenSeq.has(evt.seq)) return;
+        seenSeq.add(evt.seq);
+        if (evt.seq >= nextSeq) nextSeq = evt.seq + 1;
+      }
 
       if (evt.type === 'log') {
         const text = evt.message != null ? evt.message : (evt.line != null ? evt.line : '');
@@ -459,6 +533,10 @@ window.AlpTerminal = (function () {
         markFinished(isOk, evt.warning ? `Completed with notice: ${evt.warning}` : (isOk ? 'Completed' : 'Finished with errors'));
         if (typeof opts.onDone === 'function') opts.onDone(evt);
       } else if (evt.type === 'error') {
+        if ((restarting || isPanelOp) && /session not found/i.test(String(evt.message || ''))) {
+          startHealthRecovery();
+          return;
+        }
         finished = true;
         stopTimers();
         stopStream();
@@ -471,47 +549,141 @@ window.AlpTerminal = (function () {
       }
     };
 
-    es.onerror = () => {
-      if (finished) { stopStream(); return; }
-      stopStream();
+    const schedulePoll = (delayMs) => {
+      if (finished || recoveringHealth) return;
+      if (pollTimer) clearTimeout(pollTimer);
+      pollTimer = setTimeout(pollStatus, delayMs);
+    };
 
-      if (restarting) {
-        finished = true;
-        term.log('↻ Panel server restarting — waiting for /api/health…', { level: 'cmd' });
-        let attempts = 0;
-        const maxAttempts = 20;
-        const pollHealth = async () => {
-          if (modal.overlay && !document.body.contains(modal.overlay)) return;
-          attempts++;
-          try {
-            const res = await fetch(`${window.location.origin}/api/health?t=${Date.now()}`, { cache: 'no-store' });
-            if (res.ok) {
-              term.log('✓ Panel restarted and back online!', { level: 'ok' });
-              term.done({ ok: true, summary: 'Panel restarted and online' });
-              markFinished(true, 'Completed');
-              if (typeof opts.onDone === 'function') opts.onDone({ type: 'done', ok: true });
-              return;
+    const pollStatus = async () => {
+      if (finished || recoveringHealth || pollInFlight || !sid) return;
+      pollInFlight = true;
+      try {
+        const statusUrl = `${window.location.origin}/api/deploy/status?id=${encodeURIComponent(sid)}&since=${nextSeq}&t=${Date.now()}`;
+        const res = await fetch(statusUrl, {
+          method: 'GET',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          cache: 'no-store',
+        });
+
+        if (finished || recoveringHealth) return;
+
+        if (res.ok) {
+          netFailures = 0;
+          notFoundCount = 0;
+          const data = await res.json();
+          if (Array.isArray(data.logs)) {
+            for (let i = 0; i < data.logs.length; i++) {
+              handleEvent(data.logs[i]);
+              if (finished || recoveringHealth) return;
             }
-          } catch (_) {}
-          if (attempts >= maxAttempts) {
-            term.log('⚠ Panel restart took longer than 30s — refresh the page', { level: 'warn' });
-            term.done({ ok: false, summary: 'Restart timed out waiting for health' });
-            markFinished(false, 'Timed out waiting for restart');
-            if (typeof opts.onError === 'function') opts.onError({ type: 'error', message: 'Restart check timed out' });
+          }
+          if (typeof data.nextSeq === 'number' && data.nextSeq > nextSeq) {
+            nextSeq = data.nextSeq;
+          }
+          if (!finished && (data.status === 'done' || data.status === 'success')) {
+            handleEvent({ type: 'done', ok: true, message: 'Operation completed.' });
             return;
           }
-          healthTimer = setTimeout(pollHealth, 1500);
-        };
-        healthTimer = setTimeout(pollHealth, 1500);
-        return;
+          if (!finished && (data.status === 'error' || data.status === 'failed')) {
+            handleEvent({ type: 'error', message: 'Operation finished with errors.' });
+            return;
+          }
+          schedulePoll(es ? 2500 : 1100);
+          return;
+        }
+
+        if (res.status === 404) {
+          notFoundCount++;
+          if (restarting || isPanelOp) {
+            startHealthRecovery();
+            return;
+          }
+          if (notFoundCount < 3) {
+            schedulePoll(1200);
+            return;
+          }
+          finished = true;
+          stopTimers();
+          stopStream();
+          term.log('Stream session ended', { level: 'warn' });
+          term.done({ ok: false, summary: 'Stream session ended' });
+          markFinished(false, 'Session ended');
+          if (typeof opts.onError === 'function') opts.onError({ type: 'error', message: 'Stream session ended' });
+          return;
+        }
+
+        if (res.status === 401 || res.status === 403) {
+          finished = true;
+          stopTimers();
+          stopStream();
+          const msg = res.status === 401 ? 'Authentication expired — please sign in again' : 'Insufficient permissions for stream';
+          term.log(msg, { level: 'error' });
+          term.done({ ok: false, summary: msg });
+          markFinished(false, msg);
+          if (typeof opts.onError === 'function') opts.onError({ type: 'error', message: msg });
+          return;
+        }
+
+        // 502 / 503 / 504 gateway error (common during nginx reload or PM2 restart)
+        netFailures++;
+        if (restarting || isPanelOp) {
+          startHealthRecovery();
+          return;
+        }
+        if (netFailures <= 12) {
+          schedulePoll(1300);
+          return;
+        }
+      } catch (_) {
+        if (finished || recoveringHealth) return;
+        netFailures++;
+        if (restarting || isPanelOp) {
+          startHealthRecovery();
+          return;
+        }
+        if (netFailures <= 12) {
+          schedulePoll(1300);
+          return;
+        }
+      } finally {
+        pollInFlight = false;
       }
 
-      finished = true;
-      term.log('Stream disconnected', { level: 'warn' });
-      term.done({ ok: false, summary: 'Stream disconnected' });
-      markFinished(false, 'Connection closed');
-      if (typeof opts.onError === 'function') opts.onError({ type: 'error', message: 'Stream disconnected' });
+      if (!finished && !recoveringHealth && netFailures > 12) {
+        finished = true;
+        stopTimers();
+        stopStream();
+        term.log('Stream disconnected', { level: 'warn' });
+        term.done({ ok: false, summary: 'Stream disconnected' });
+        markFinished(false, 'Connection closed');
+        if (typeof opts.onError === 'function') opts.onError({ type: 'error', message: 'Stream disconnected' });
+      }
     };
+
+    const url = `${window.location.origin}/api/deploy/stream?id=${encodeURIComponent(sid)}&token=${encodeURIComponent(token)}`;
+    es = new EventSource(url);
+
+    es.onmessage = (e) => {
+      let evt;
+      try { evt = JSON.parse(e.data); } catch (_) { return; }
+      handleEvent(evt);
+    };
+
+    es.onerror = () => {
+      if (finished || recoveringHealth) { stopStream(); return; }
+      stopStream();
+      if (restarting) {
+        startHealthRecovery();
+        return;
+      }
+      // Do NOT abort immediately — seamlessly fall back to HTTP status polling
+      // (which handles buffered proxies, brief drops, AND panel self-restarts).
+      schedulePoll(150);
+    };
+
+    // Start background HTTP status sync so buffered reverse proxies never stall live output
+    schedulePoll(2000);
 
     return { term, close, stopStream };
   }

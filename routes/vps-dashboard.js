@@ -34,10 +34,8 @@ const { attachDomainToVps, purgeWebsiteFromVps, sidecarPortFor } = require('../s
 const { deployAntibot, buildProxyLocations } = require('../services/antibot-vps/deploy');
 const { createNotification, notifyOwnerAndGods, notifyGods, actorLabel } = require('../services/notification');
 
-// Share the SSE session map with routes/deploy.js so long-running actions
-// (sync / deploy) can stream through the existing /api/deploy/stream endpoint.
-const deployRoute = require('./deploy');
-const sessions    = deployRoute._sessions || (deployRoute._sessions = new Map());
+// Share the centralized SSE session store with routes/deploy.js
+const { sessions, createSession, sessionEmit } = require('../services/deploySession');
 
 router.use(authenticateToken);
 router.use(requireRole('super_admin', 'god'));
@@ -48,24 +46,6 @@ router.use(requirePage('vps'));
 const XPAGES_DIR = path.join(__dirname, '..', 'xPages');
 
 // ─── Shared helpers ─────────────────────────────────────────────────────────
-
-function createSession(type, ownerId = null) {
-  const id      = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const emitter = new EventEmitter();
-  const session = {
-    id,
-    type,
-    ownerId: ownerId != null ? Number(ownerId) : null,
-    status: 'running',
-    startedAt: Date.now(),
-    emitter,
-    logs: [],
-  };
-  sessions.set(id, session);
-  setTimeout(() => sessions.delete(id), 10 * 60 * 1000);
-  return session;
-}
-function sessionEmit(s, evt) { s.logs.push(evt); s.emitter.emit('e', evt); }
 
 // Load hosts scoped to the effective caller. Reads from the `vpses` registry
 // so VPSes persist across website transfers — unlike the old vps_host-on-
@@ -743,6 +723,7 @@ router.post('/action', requireAction('vps', 'control'), async (req, res) => {
               for (const step of steps) {
                 if (step.label === 'pm2 restart') {
                   sessionEmit(session, { type: 'restarting', message: `↻ Restarting PM2 "${pm2Name}" — reconnecting once panel is back online…` });
+                  await new Promise(r => setTimeout(r, 500));
                 }
                 sessionEmit(session, { type: 'log', message: `\n$ ${step.label}` });
                 const r = await sshExec(conn, step.cmd);
@@ -1858,6 +1839,8 @@ router.post('/set-panel-vps', async (req, res) => {
 
         // 5. Start or restart PM2
         emit(`── [5/6] Starting PM2 process "${resolvedPm2}" ──`, 'cmd');
+        sessionEmit(session, { type: 'restarting', message: `↻ Starting/restarting PM2 "${resolvedPm2}" on ${cleanHost}…` });
+        await new Promise(r => setTimeout(r, 400));
         const pmDesc = await sshExec(client, `pm2 describe "${resolvedPm2}" 2>&1`);
         if (String(pmDesc.stdout || '').includes('status') && !String(pmDesc.stdout || '').includes('errored')) {
           await sshExecStream(client, `cd "${resolvedDir}" && pm2 restart "${resolvedPm2}" --update-env 2>&1`, (line) => { if (line.trim()) emit(line); });
@@ -1871,6 +1854,8 @@ router.post('/set-panel-vps', async (req, res) => {
         emit('── [6/6] Configuring nginx & DNS ──', 'cmd');
         const effectiveDomain = cleanDomain || String(existingCfg.panel_domain || '').trim();
         if (effectiveDomain) {
+          sessionEmit(session, { type: 'restarting', message: `↻ Applying DNS & SSL configuration for ${effectiveDomain}…` });
+          await new Promise(r => setTimeout(r, 400));
           const sslInfo = await configurePanelCloudflareAndSsl({
             db, client, domain: effectiveDomain, hostIp: cleanHost, emit,
           });

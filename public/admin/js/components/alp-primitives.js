@@ -12,6 +12,7 @@
  *   window.AlpLiveDot       .render({ status, size, ring })
  *   window.AlpSectionHeader .render({ icon, title, color, action })
  *   window.AlpStats         .render([{ icon, value, label, color, sub, delta }])
+ *   window.AlpCheckbox      .render({ id, label, checked, size, className, title })
  */
 (function () {
   'use strict';
@@ -132,6 +133,35 @@
         return `<div class="alp-stat-card">${icon}<div class="alp-stat-body">${value}${label}${sub}</div>${delta}</div>`;
       }).join('');
       return `<div class="alp-stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(min(${min}px,100%),1fr));">${cards}</div>`;
+    },
+  };
+
+  // ─── AlpCheckbox ──────────────────────────────────────────────────────────
+  // Accessible custom ALP checkbox primitive (native <input type="checkbox"> + styled box).
+  //   opts: { id, name, value, label, checked, disabled, size: 'sm'|'md', className, title }
+  window.AlpCheckbox = {
+    render(opts) {
+      opts = opts || {};
+      const idAttr    = opts.id ? ` id="${esc(opts.id)}"` : '';
+      const nameAttr  = opts.name ? ` name="${esc(opts.name)}"` : '';
+      const valAttr   = opts.value != null ? ` value="${esc(opts.value)}"` : '';
+      const titleAttr = opts.title ? ` title="${esc(opts.title)}"` : '';
+      const checked   = opts.checked ? ' checked' : '';
+      const disabled  = opts.disabled ? ' disabled' : '';
+      const sizeCls   = opts.size === 'sm' ? ' alp-checkbox--sm' : '';
+      const extraCls  = opts.className ? ' ' + esc(opts.className) : '';
+      const labelHtml = opts.label != null && opts.label !== ''
+        ? `<span class="alp-checkbox-label">${opts.htmlLabel ? opts.label : esc(opts.label)}</span>`
+        : '';
+      return `<label class="alp-checkbox${sizeCls}${extraCls}${opts.disabled ? ' is-disabled' : ''}"${titleAttr}>` +
+        `<input type="checkbox" class="alp-checkbox-input"${idAttr}${nameAttr}${valAttr}${checked}${disabled} />` +
+        `<span class="alp-checkbox-box" aria-hidden="true">` +
+          `<svg class="alp-checkbox-tick" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">` +
+            `<polyline points="2.5 7.3 5.8 10.5 11.6 3.7"/>` +
+          `</svg>` +
+        `</span>` +
+        labelHtml +
+      `</label>`;
     },
   };
 
