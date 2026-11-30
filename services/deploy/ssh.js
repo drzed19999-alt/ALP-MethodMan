@@ -9,8 +9,16 @@ const { Client } = require('ssh2');
 function sshConnect({ host, port = 22, username = 'root', privateKey, password }) {
   return new Promise((resolve, reject) => {
     const client = new Client();
-    const auth   = { host, port: parseInt(port, 10), username,
-                     readyTimeout: 15000, keepaliveInterval: 5000 };
+    client._lastError = null;
+    let settled = false;
+    const auth = {
+      host,
+      port: parseInt(port, 10) || 22,
+      username,
+      readyTimeout: 20000,
+      keepaliveInterval: 15000,
+      keepaliveCountMax: 6,
+    };
 
     if (privateKey) {
       auth.privateKey = privateKey;
@@ -21,8 +29,11 @@ function sshConnect({ host, port = 22, username = 'root', privateKey, password }
     }
 
     client
-      .on('ready', () => resolve(client))
-      .on('error', reject)
+      .on('ready', () => { settled = true; resolve(client); })
+      .on('error', (err) => {
+        client._lastError = err;
+        if (!settled) { settled = true; reject(err); }
+      })
       .connect(auth);
   });
 }
@@ -32,11 +43,31 @@ function sshExec(client, cmd) {
   return new Promise((resolve, reject) => {
     let stdout = '';
     let stderr = '';
+    let settled = false;
+
+    const onClientClose = () => {
+      if (settled) return;
+      settled = true;
+      reject(client._lastError || new Error('SSH connection closed during command'));
+    };
+    client.once('close', onClientClose);
+
     client.exec(cmd, (err, stream) => {
-      if (err) return reject(err);
-      stream.on('data',          d => { stdout += d; });
-      stream.stderr.on('data',   d => { stderr += d; });
-      stream.on('close', code    => resolve({ code, stdout, stderr }));
+      if (err) {
+        client.off('close', onClientClose);
+        if (!settled) { settled = true; reject(err); }
+        return;
+      }
+      stream.on('data',        d => { stdout += d; });
+      stream.stderr.on('data', d => { stderr += d; });
+      stream.on('error', (e) => {
+        client.off('close', onClientClose);
+        if (!settled) { settled = true; reject(e); }
+      });
+      stream.on('close', (code) => {
+        client.off('close', onClientClose);
+        if (!settled) { settled = true; resolve({ code, stdout, stderr }); }
+      });
     });
   });
 }

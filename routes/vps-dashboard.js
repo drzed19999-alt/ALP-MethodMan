@@ -25,7 +25,8 @@ const { EventEmitter } = require('events');
 const router          = require('express').Router();
 const { getAdapter }  = require('../database/adapter');
 const { authenticateToken, requireRole, requirePage, requireAction } = require('../middleware/auth');
-const { sshConnect, sshExec } = require('../services/deploy/ssh');
+const { execSync }      = require('child_process');
+const { sshConnect, sshExec, sshExecStream } = require('../services/deploy/ssh');
 const { sftpUploadDir }       = require('../services/deploy/sftp');
 const { writeAudit }          = require('../services/audit');
 const CF                      = require('../services/providers/cloudflare');
@@ -147,7 +148,12 @@ async function loadHostsMap(effectiveUserId = null) {
         sites: [],
       });
     } else {
-      hosts.get(host).isPanel = true;
+      const existingHost = hosts.get(host);
+      existingHost.isPanel = true;
+      if (!existingHost.pass && !existingHost.key) {
+        existingHost.pass = pc.deploy_ssh_pass || null;
+        existingHost.key  = pc.deploy_ssh_key  || null;
+      }
     }
     hosts.get(host).panel = {
       domain:    pc.panel_domain || '',
@@ -539,6 +545,57 @@ async function runCmd(host, cmd) {
   });
 }
 
+async function resolveVpsAuthFallback(db, { vpsId = null, host = null, port = 22, user = 'root', pass = null, key = null }) {
+  const res = { vpsId: vpsId || null, host, port: Number(port) || 22, user: user || 'root', pass: pass || null, key: key || null };
+  if (!host || res.pass || res.key) return res;
+
+  let fb = null;
+  if (vpsId) {
+    fb = await db.get(
+      `SELECT vps_ssh_pass AS pass, vps_ssh_key AS key, vps_ssh_port AS port, vps_ssh_user AS usr
+         FROM websites
+        WHERE vps_id = ?
+          AND ((vps_ssh_pass IS NOT NULL AND vps_ssh_pass <> '') OR (vps_ssh_key IS NOT NULL AND vps_ssh_key <> ''))
+        LIMIT 1`,
+      [vpsId]
+    );
+  }
+  if (!fb) {
+    fb = await db.get(
+      `SELECT ssh_pass AS pass, ssh_key AS key, ssh_port AS port, ssh_user AS usr
+         FROM vpses
+        WHERE host = ?
+          AND ((ssh_pass IS NOT NULL AND ssh_pass <> '') OR (ssh_key IS NOT NULL AND ssh_key <> ''))
+        LIMIT 1`,
+      [host]
+    );
+  }
+  if (!fb) {
+    fb = await db.get(
+      `SELECT vps_ssh_pass AS pass, vps_ssh_key AS key, vps_ssh_port AS port, vps_ssh_user AS usr
+         FROM websites
+        WHERE vps_host = ?
+          AND ((vps_ssh_pass IS NOT NULL AND vps_ssh_pass <> '') OR (vps_ssh_key IS NOT NULL AND vps_ssh_key <> ''))
+        LIMIT 1`,
+      [host]
+    );
+  }
+
+  if (fb && (fb.pass || fb.key)) {
+    res.pass = fb.pass || null;
+    res.key  = fb.key  || null;
+    if (!user && fb.usr) res.user = fb.usr;
+    if (!port && fb.port) res.port = Number(fb.port);
+    if (vpsId) {
+      await db.run(
+        `UPDATE vpses SET ssh_pass = ?, ssh_key = ? WHERE id = ? AND (ssh_pass IS NULL OR ssh_pass = '') AND (ssh_key IS NULL OR ssh_key = '')`,
+        [res.pass, res.key, vpsId]
+      ).catch(() => {});
+    }
+  }
+  return res;
+}
+
 async function hostForWebsite(websiteId, effectiveUserId = null) {
   const w = await loadWebsite(websiteId);
   if (!w) throw new Error('website not found');
@@ -547,9 +604,7 @@ async function hostForWebsite(websiteId, effectiveUserId = null) {
     throw new Error('website not found');
   }
   // Prefer the vps_id → vpses join. Fall back to the legacy embedded creds
-  // on the website row until the vps_host/vps_ssh_* columns are dropped, so
-  // rows that predate the registry (or weren't wired by migration 010) still
-  // work without a manual re-save.
+  // on the website row and sibling rows with valid auth.
   const db = getAdapter();
   let host, port, user, pass, key;
   if (w.vps_id) {
@@ -560,10 +615,10 @@ async function hostForWebsite(websiteId, effectiveUserId = null) {
     );
     if (v) {
       host = v.host;
-      port = v.ssh_port || 22;
-      user = v.ssh_user || 'root';
-      pass = v.ssh_pass;
-      key  = v.ssh_key;
+      port = v.ssh_port || w.vps_ssh_port || 22;
+      user = v.ssh_user || w.vps_ssh_user || 'root';
+      pass = v.ssh_pass || w.vps_ssh_pass || null;
+      key  = v.ssh_key  || w.vps_ssh_key  || null;
     }
   }
   if (!host) {
@@ -574,7 +629,8 @@ async function hostForWebsite(websiteId, effectiveUserId = null) {
     key  = w.vps_ssh_key;
   }
   if (!host) throw new Error('website has no VPS configured');
-  return { host, port, user, pass, key, website: w };
+  const resolved = await resolveVpsAuthFallback(db, { vpsId: w.vps_id, host, port, user, pass, key });
+  return { host: resolved.host, port: resolved.port, user: resolved.user, pass: resolved.pass, key: resolved.key, website: w };
 }
 
 async function hostByIp(host, effectiveUserId = null) {
@@ -592,13 +648,56 @@ async function actionSyncContent(host, session) {
   const remote = `/var/www/${slug}`;
   sessionEmit(session, { type: 'log', message: `Syncing xPages/${slug}/ → ${host.host}:${remote}` });
 
+  const db = getAdapter();
   await withHostConn(host, async (conn) => {
     await sshExec(conn, `mkdir -p ${remote}`);
     await sftpUploadDir(conn, localDir, remote, (n, total, name) => {
       if (n % 5 === 0 || n === total) sessionEmit(session, { type: 'log', message: `  ${n}/${total}  ${name}` });
     });
-    // Restart antibot so it re-serves fresh content
-    await sshExec(conn, `systemctl restart alp-antibot-${slug} 2>/dev/null || true`);
+    await sshExec(conn, `chown -R www-data:www-data ${remote} 2>/dev/null || true`);
+
+    // Rewrite tracker script tags so sessions report to this panel
+    try {
+      const panelDomainRow = await db.get(`SELECT value FROM settings WHERE key = 'panel_domain'`);
+      const panelDomain = (panelDomainRow && panelDomainRow.value) || process.env.PANEL_DOMAIN || '';
+      const apiKey = host.website.api_key;
+      if (panelDomain && apiKey) {
+        const trackerUrl = `https://${panelDomain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')}/tracker.js`;
+        const escSrc = trackerUrl.replace(/[&|]/g, '\\$&');
+        const escKey = String(apiKey).replace(/[&|]/g, '\\$&');
+        const listed = await sshExec(conn, `find ${remote} -type f -name "*.html" 2>/dev/null`);
+        const htmlFiles = String(listed.stdout || '').trim().split('\n').filter(Boolean);
+        for (const f of htmlFiles) {
+          await sshExec(conn, `sed -i 's|src="[^"]*tracker\\.js"|src="${escSrc}"|g' "${f}"`);
+          await sshExec(conn, `sed -i 's|data-api-key="[^"]*"|data-api-key="${escKey}"|g' "${f}"`);
+          await sshExec(conn, `sed -i 's|%%API_KEY%%|${escKey}|g' "${f}"`);
+        }
+        sessionEmit(session, { type: 'log', message: `✓ Rewrote tracker in ${htmlFiles.length} html file(s)` });
+      }
+    } catch (e) {
+      sessionEmit(session, { type: 'log', message: `⚠ Tracker rewrite failed (non-fatal): ${e.message}`, level: 'warn' });
+    }
+
+    // Restart antibot if installed, otherwise install & start it cleanly
+    const svcCheck = await sshExec(conn, `test -f /etc/systemd/system/alp-antibot-${slug}.service && echo YES || echo NO`);
+    if (String(svcCheck.stdout || '').includes('YES')) {
+      await sshExec(conn, `systemctl restart alp-antibot-${slug} 2>/dev/null || true`);
+      sessionEmit(session, { type: 'log', message: `✓ Restarted alp-antibot-${slug}` });
+    } else {
+      sessionEmit(session, { type: 'log', message: `Installing missing antibot sidecar alp-antibot-${slug}…` });
+      const panelDomRow = await db.get(`SELECT value FROM settings WHERE key = 'panel_domain'`);
+      const pd = (panelDomRow && panelDomRow.value) || '';
+      const panelUrl = pd ? `https://${pd.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim()}` : '';
+      const info = await deployAntibot({
+        ssh: conn,
+        slug,
+        docroot: remote,
+        port: sidecarPortFor(slug),
+        panelUrl,
+        onLog: (line) => sessionEmit(session, { type: 'log', message: line }),
+      });
+      sessionEmit(session, { type: 'log', message: `✓ Antibot sidecar healthy on :${info.port}` });
+    }
   });
   sessionEmit(session, { type: 'log', message: `✓ sync complete` });
 }
@@ -843,8 +942,8 @@ async function resolveWebsiteVpsCreds(db, w) {
     );
     if (v) {
       host = v.host;
-      port = v.ssh_port || 22;
-      user = v.ssh_user || 'root';
+      port = v.ssh_port || w.vps_ssh_port || 22;
+      user = v.ssh_user || w.vps_ssh_user || 'root';
       pass = v.ssh_pass || w.vps_ssh_pass || null;
       key  = v.ssh_key  || w.vps_ssh_key  || null;
     }
@@ -857,7 +956,7 @@ async function resolveWebsiteVpsCreds(db, w) {
     key  = w.vps_ssh_key  || null;
   }
   if (!host) return null;
-  return { vpsId: w.vps_id || null, host, port, user, pass, key };
+  return resolveVpsAuthFallback(db, { vpsId: w.vps_id || null, host, port, user, pass, key });
 }
 
 async function collectWebsiteDomains(db, websiteId, w) {
@@ -914,7 +1013,7 @@ router.post('/move-site', requireAction('vps', 'control'), async (req, res) => {
   if (!website_id || !target_vps_id) return res.status(400).json({ error: 'website_id and target_vps_id required' });
 
   const db = getAdapter();
-  let website, targetVps, slug, session, emit, prevCreds = null, prevDomains = [];
+  let website, targetVps, targetCreds, slug, session, emit, prevCreds = null, prevDomains = [];
   try {
     website = await db.get(`SELECT * FROM websites WHERE id = ?`, [website_id]);
     if (!website) return res.status(404).json({ error: 'website not found' });
@@ -928,6 +1027,15 @@ router.post('/move-site', requireAction('vps', 'control'), async (req, res) => {
     if (Number(website.vps_id) === Number(target_vps_id)) {
       return res.json({ ok: true, message: 'already on that VPS', host: targetVps.host });
     }
+
+    targetCreds = await resolveVpsAuthFallback(db, {
+      vpsId: targetVps.id,
+      host: targetVps.host,
+      port: targetVps.ssh_port || 22,
+      user: targetVps.ssh_user || 'root',
+      pass: targetVps.ssh_pass,
+      key: targetVps.ssh_key,
+    });
 
     prevCreds = await resolveWebsiteVpsCreds(db, website);
     const collected = await collectWebsiteDomains(db, website_id, website);
@@ -944,25 +1052,26 @@ router.post('/move-site', requireAction('vps', 'control'), async (req, res) => {
 
   // Run full deployment in background
   (async () => {
+    let client = null;
     try {
-      // 1. Update DB — point website to new VPS
-      emit(`Updating database — ${website.name || slug} → ${targetVps.host}`);
+      // 1. Connect to target VPS FIRST before mutating database state
+      emit(`Connecting to target VPS ${targetCreds.host}…`);
+      client = await sshConnect({
+        host: targetCreds.host,
+        port: targetCreds.port || 22,
+        username: targetCreds.user || 'root',
+        password: targetCreds.pass || undefined,
+        privateKey: targetCreds.key || undefined,
+      });
+      emit(`✓ Connected to ${targetCreds.host}`);
+
+      // 2. Now safe to point website to new VPS in DB (carrying resolved SSH creds)
+      emit(`Updating database — ${website.name || slug} → ${targetCreds.host}`);
       await db.run(
         `UPDATE websites SET vps_id = ?, vps_host = ?, vps_ssh_port = ?, vps_ssh_user = ?, vps_ssh_pass = ?, vps_ssh_key = ? WHERE id = ?`,
-        [target_vps_id, targetVps.host, targetVps.ssh_port, targetVps.ssh_user, targetVps.ssh_pass, targetVps.ssh_key, website_id]
+        [target_vps_id, targetCreds.host, targetCreds.port, targetCreds.user, targetCreds.pass, targetCreds.key, website_id]
       );
       emit('✓ Database updated');
-
-      // 2. Connect to target VPS
-      emit(`Connecting to target VPS ${targetVps.host}`);
-      const client = await sshConnect({
-        host: targetVps.host,
-        port: targetVps.ssh_port || 22,
-        username: targetVps.ssh_user || 'root',
-        password: targetVps.ssh_pass || undefined,
-        privateKey: targetVps.ssh_key || undefined,
-      });
-      emit(`✓ Connected to ${targetVps.host}`);
 
       // 3. Sync website files
       emit(`Syncing site files (xPages/${slug}) to /var/www/${slug}`);
@@ -1084,6 +1193,7 @@ router.post('/move-site', requireAction('vps', 'control'), async (req, res) => {
       session.status = 'done';
       sessionEmit(session, { type: 'done', message: `Move complete — ${ok} domain(s) deployed, ${fail} failed` });
     } catch (err) {
+      if (client) try { client.end(); } catch {}
       session.status = 'error';
       sessionEmit(session, { type: 'error', message: `Move failed: ${err.message}` });
     }
@@ -1183,15 +1293,16 @@ router.post('/remove', requireAction('vps', 'control'), async (req, res) => {
       try {
         emit(`Removing VPS ${host} (${attachedSites.length} attached website${attachedSites.length !== 1 ? 's' : ''})…`);
 
-        // Resolve SSH creds from registry row first, falling back to any attached website row.
+        // Resolve SSH creds from registry row first, falling back to attached sites or host siblings.
         const credSite = attachedSites.find(s => s.vps_ssh_pass || s.vps_ssh_key);
-        const creds = {
+        const creds = await resolveVpsAuthFallback(db, {
+          vpsId: vpsRow?.id || null,
           host,
           port: (vpsRow && vpsRow.ssh_port) || (credSite && credSite.vps_ssh_port) || 22,
           user: (vpsRow && vpsRow.ssh_user) || (credSite && credSite.vps_ssh_user) || 'root',
           pass: (vpsRow && vpsRow.ssh_pass) || (credSite && credSite.vps_ssh_pass) || null,
           key:  (vpsRow && vpsRow.ssh_key)  || (credSite && credSite.vps_ssh_key)  || null,
-        };
+        });
 
         let vpsUnreachable = false;
         let remoteWarning = null;
@@ -1419,6 +1530,452 @@ router.post('/detach-site', requireAction('vps', 'control'), async (req, res) =>
       } catch (err) {
         session.status = 'error';
         sessionEmit(session, { type: 'error', message: err.message || 'Detach failed' });
+      }
+    })();
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ error: e.message });
+  }
+});
+
+// ─── God-Only: Promote Existing VPS to Panel VPS ───────────────────────────
+
+async function upsertSetting(db, key, value) {
+  const row = await db.get('SELECT key FROM settings WHERE key = ?', [key]);
+  if (row) {
+    await db.run('UPDATE settings SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ?', [String(value ?? ''), key]);
+  } else {
+    await db.run('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)', [key, String(value ?? '')]);
+  }
+}
+
+function getLocalGitRepoDefault() {
+  try {
+    const raw = execSync('git remote get-url origin', { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString('utf8')
+      .trim();
+    if (raw) return raw.replace(/\/\/[^@/]+@/, '//');
+  } catch {}
+  return '';
+}
+
+async function loadCloudflareAuth(db) {
+  const rows = await db.all(
+    `SELECT key, value FROM settings WHERE key IN ('deploy_env_CLOUDFLARE_API_EMAIL','deploy_env_CLOUDFLARE_API_TOKEN','deploy_env_CLOUDFLARE_API_KEY')`
+  );
+  const map = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  const email = (map.deploy_env_CLOUDFLARE_API_EMAIL || process.env.CLOUDFLARE_API_EMAIL || '').trim();
+  const token = (map.deploy_env_CLOUDFLARE_API_TOKEN || map.deploy_env_CLOUDFLARE_API_KEY || process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_KEY || '').trim();
+  if (!token) return null;
+  const headers = email
+    ? { 'X-Auth-Email': email, 'X-Auth-Key': token, 'Content-Type': 'application/json' }
+    : { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  return { email, token, headers };
+}
+
+async function configurePanelCloudflareAndSsl({ db, client, domain, hostIp, emit }) {
+  const cleanDom = String(domain || '').toLowerCase().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+  if (!cleanDom) return { hasSsl: false };
+
+  let hasSsl = false;
+  let certPath = '/etc/ssl/alp-panel/origin.crt';
+  let keyPath  = '/etc/ssl/alp-panel/origin.key';
+
+  try {
+    const cfAuth = await loadCloudflareAuth(db);
+    if (!cfAuth) {
+      emit('⚠ No Cloudflare credentials configured — skipping automatic DNS & Origin SSL (make sure DNS A record points to this IP)', 'warn');
+    } else {
+      // Find matching CF zone for cleanDom or its root domain
+      const labels = cleanDom.split('.');
+      const candidates = [cleanDom];
+      if (labels.length > 2) candidates.push(labels.slice(-2).join('.'));
+      if (labels.length > 3) candidates.push(labels.slice(-3).join('.'));
+
+      let zone = null;
+      for (const zName of candidates) {
+        const zr = await fetch(`https://api.cloudflare.com/client/v4/zones?name=${encodeURIComponent(zName)}`, { headers: cfAuth.headers });
+        const zj = await zr.json();
+        if (zj.success && Array.isArray(zj.result) && zj.result.length) {
+          zone = zj.result[0];
+          break;
+        }
+      }
+
+      if (!zone) {
+        emit(`⚠ No Cloudflare zone found for ${cleanDom} — skipping automatic DNS/SSL update`, 'warn');
+      } else {
+        // Point A record for cleanDom to hostIp (update existing if present, else create)
+        const existingRecsRes = await fetch(
+          `https://api.cloudflare.com/client/v4/zones/${zone.id}/dns_records?type=A&name=${encodeURIComponent(cleanDom)}`,
+          { headers: cfAuth.headers }
+        );
+        const existingRecsJson = await existingRecsRes.json();
+        const existingA = existingRecsJson.success && existingRecsJson.result?.[0];
+        if (existingA) {
+          await fetch(`https://api.cloudflare.com/client/v4/zones/${zone.id}/dns_records/${existingA.id}`, {
+            method: 'PUT',
+            headers: cfAuth.headers,
+            body: JSON.stringify({ type: 'A', name: cleanDom, content: hostIp, proxied: true, ttl: 1 }),
+          });
+          emit(`✓ Updated Cloudflare DNS A ${cleanDom} → ${hostIp} (proxied)`, 'ok');
+        } else {
+          await fetch(`https://api.cloudflare.com/client/v4/zones/${zone.id}/dns_records`, {
+            method: 'POST',
+            headers: cfAuth.headers,
+            body: JSON.stringify({ type: 'A', name: cleanDom, content: hostIp, proxied: true, ttl: 1 }),
+          });
+          emit(`✓ Created Cloudflare DNS A ${cleanDom} → ${hostIp} (proxied)`, 'ok');
+        }
+
+        // Issue Cloudflare 15-yr Origin CA cert if zone is active & X-Auth-Key or Origin CA access works
+        if (zone.status === 'active') {
+          await sshExec(client, `mkdir -p /etc/ssl/alp-panel && openssl req -new -newkey rsa:2048 -nodes -keyout ${keyPath} -out /etc/ssl/alp-panel/origin.csr -subj "/CN=${cleanDom}" -addext "subjectAltName=DNS:${cleanDom}" 2>&1`);
+          const csr = (await sshExec(client, 'cat /etc/ssl/alp-panel/origin.csr')).stdout.trim();
+          const certRes = await fetch('https://api.cloudflare.com/client/v4/certificates', {
+            method: 'POST',
+            headers: cfAuth.headers,
+            body: JSON.stringify({
+              hostnames: [cleanDom],
+              requested_validity: 5475,
+              request_type: 'origin-rsa',
+              csr,
+            }),
+          });
+          const certJson = await certRes.json();
+          if (certJson.success && certJson.result?.certificate) {
+            const b64 = Buffer.from(certJson.result.certificate).toString('base64');
+            await sshExec(client, `echo '${b64}' | base64 -d > ${certPath} && chmod 600 ${keyPath}`);
+            emit(`✓ Installed Cloudflare Origin SSL cert for ${cleanDom}`, 'ok');
+            hasSsl = true;
+          } else {
+            emit(`⚠ Could not issue Origin CA cert (${certJson.errors?.[0]?.message || 'check CF key'}) — will serve HTTP + self-signed fallback`, 'warn');
+          }
+        }
+      }
+    }
+  } catch (e) {
+    emit(`⚠ Cloudflare/SSL setup warning: ${e.message}`, 'warn');
+  }
+
+  return { hasSsl, certPath, keyPath, cleanDom };
+}
+
+router.get('/panel-defaults', async (req, res) => {
+  if (req.user?.role !== 'god' || req.effectiveUserId != null) {
+    return res.status(403).json({ error: 'god-only' });
+  }
+  try {
+    const db = getAdapter();
+    const rows = await db.all(
+      `SELECT key, value FROM settings
+        WHERE key IN ('panel_vps_host','panel_domain','deploy_git_repo','deploy_git_branch','deploy_app_dir','deploy_pm2_name','panel_port')`
+    );
+    const cfg = Object.fromEntries(rows.map(r => [r.key, r.value]));
+    res.json({
+      current_panel_host: cfg.panel_vps_host || '',
+      panel_domain:       cfg.panel_domain || process.env.PANEL_DOMAIN || '',
+      git_repo:           cfg.deploy_git_repo || getLocalGitRepoDefault(),
+      git_branch:         cfg.deploy_git_branch || 'main',
+      app_dir:            cfg.deploy_app_dir || '/var/www/alp',
+      pm2_name:           cfg.deploy_pm2_name || 'alp',
+      node_port:          cfg.panel_port || '3000',
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+router.post('/set-panel-vps', async (req, res) => {
+  if (req.user?.role !== 'god' || req.effectiveUserId != null) {
+    return res.status(403).json({ error: 'Panel VPS configuration is god-only' });
+  }
+  const {
+    host,
+    install_now = true,
+    panel_domain = '',
+    git_repo = '',
+    git_branch = 'main',
+    app_dir = '/var/www/alp',
+    pm2_name = 'alp',
+  } = req.body || {};
+
+  const cleanHost = String(host || '').trim();
+  if (!cleanHost) return res.status(400).json({ error: 'host is required' });
+
+  const db = getAdapter();
+  try {
+    const vpsRow = await db.get('SELECT * FROM vpses WHERE host = ? LIMIT 1', [cleanHost]);
+    const creds = await resolveVpsAuthFallback(db, {
+      vpsId: vpsRow?.id || null,
+      host: cleanHost,
+      port: vpsRow?.ssh_port || 22,
+      user: vpsRow?.ssh_user || 'root',
+      pass: vpsRow?.ssh_pass || null,
+      key:  vpsRow?.ssh_key  || null,
+    });
+    if (!creds.pass && !creds.key) {
+      return res.status(400).json({ error: `No stored SSH credentials found for ${cleanHost}` });
+    }
+
+    const existingSettingsRows = await db.all(
+      `SELECT key, value FROM settings WHERE key IN ('deploy_git_repo','deploy_git_branch','deploy_app_dir','deploy_pm2_name','panel_port','panel_domain')`
+    );
+    const existingCfg = Object.fromEntries(existingSettingsRows.map(r => [r.key, r.value]));
+
+    const resolvedRepo   = String(git_repo || existingCfg.deploy_git_repo || getLocalGitRepoDefault() || '').trim();
+    const resolvedBranch = String(git_branch || existingCfg.deploy_git_branch || 'main').trim() || 'main';
+    const resolvedDir    = String(app_dir || existingCfg.deploy_app_dir || '/var/www/alp').trim() || '/var/www/alp';
+    const resolvedPm2    = String(pm2_name || existingCfg.deploy_pm2_name || 'alp').trim() || 'alp';
+    const resolvedPort   = String(existingCfg.panel_port || '3000').trim() || '3000';
+    const cleanDomain    = String(panel_domain || '').toLowerCase().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+
+    if (install_now && !resolvedRepo) {
+      return res.status(400).json({ error: 'Git repository URL is required to install the panel' });
+    }
+
+    await upsertSetting(db, 'panel_vps_host', cleanHost);
+    await upsertSetting(db, 'panel_vps_ssh_port', String(creds.port || 22));
+    await upsertSetting(db, 'panel_vps_ssh_user', String(creds.user || 'root'));
+    await upsertSetting(db, 'deploy_ssh_auth', creds.key ? 'key' : 'password');
+    if (creds.key)  await upsertSetting(db, 'deploy_ssh_key', creds.key);
+    if (creds.pass) await upsertSetting(db, 'deploy_ssh_pass', creds.pass);
+    if (panel_domain !== undefined && cleanDomain) {
+      await upsertSetting(db, 'panel_domain', cleanDomain);
+      process.env.PANEL_DOMAIN = cleanDomain;
+    }
+    if (resolvedRepo) await upsertSetting(db, 'deploy_git_repo', resolvedRepo);
+    await upsertSetting(db, 'deploy_git_branch', resolvedBranch);
+    await upsertSetting(db, 'deploy_app_dir', resolvedDir);
+    await upsertSetting(db, 'deploy_pm2_name', resolvedPm2);
+
+    metricsCache.clear();
+    await writeAudit(req, `Set Panel VPS to ${cleanHost}${install_now ? ' (installing panel)' : ' (linked settings only)'}`, 'deploy', {
+      host: cleanHost, install_now: !!install_now, panel_domain: cleanDomain || null, app_dir: resolvedDir,
+    });
+
+    if (!install_now) {
+      return res.json({ ok: true, host: cleanHost, installed: false, message: `${cleanHost} is now set as the Panel VPS` });
+    }
+
+    const session = createSession('set-panel-vps', req.user?.id);
+    const emit = (msg, level = 'info') => sessionEmit(session, { type: 'log', message: msg, level: level === 'success' ? 'ok' : level });
+    res.json({ ok: true, host: cleanHost, session_id: session.id });
+
+    (async () => {
+      let client = null;
+      try {
+        emit(`Hosting Admin Panel on ${cleanHost}…`);
+        emit(`$ ssh ${creds.user}@${cleanHost}:${creds.port}`, 'cmd');
+        client = await sshConnect({
+          host: cleanHost,
+          port: Number(creds.port) || 22,
+          username: creds.user || 'root',
+          password: creds.pass || undefined,
+          privateKey: creds.key || undefined,
+        });
+        emit(`✓ Connected to ${cleanHost}`, 'ok');
+
+        // 1. Check / install prerequisites + Node.js 22 + PM2 + nginx
+        emit('── [1/6] Checking Node.js 22, PM2, git & nginx ──', 'cmd');
+        await sshExec(client, 'command -v git >/dev/null && command -v curl >/dev/null || (export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq git curl build-essential >/dev/null 2>&1)');
+
+        const nodeChk = await sshExec(client, 'node -v 2>/dev/null || echo MISSING');
+        const nodeVer = String(nodeChk.stdout || '').trim();
+        const nodeMajor = parseInt((nodeVer.match(/v(\d+)/) || [])[1] || '0', 10);
+        if (nodeMajor >= 22) {
+          emit(`✓ Node.js ${nodeVer} already installed`, 'ok');
+        } else {
+          emit('Installing Node.js 22 LTS…');
+          const nCode = await sshExecStream(client, 'curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs 2>&1', (line) => { if (line.trim()) emit(line); });
+          if (nCode !== 0) throw new Error('Failed to install Node.js 22');
+          emit('✓ Node.js 22 installed', 'ok');
+        }
+
+        const pm2Chk = await sshExec(client, 'command -v pm2 >/dev/null && echo OK || echo MISSING');
+        if (String(pm2Chk.stdout || '').includes('MISSING')) {
+          emit('Installing PM2 globally…');
+          const pCode = await sshExecStream(client, 'npm install -g pm2 2>&1', (line) => { if (line.trim()) emit(line); });
+          if (pCode !== 0) throw new Error('Failed to install PM2');
+        }
+        emit('✓ PM2 ready', 'ok');
+
+        const ngChk = await sshExec(client, 'command -v nginx >/dev/null && echo OK || echo MISSING');
+        if (String(ngChk.stdout || '').includes('MISSING')) {
+          emit('Installing nginx…');
+          await sshExec(client, 'export DEBIAN_FRONTEND=noninteractive && apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq nginx >/dev/null 2>&1 && systemctl enable --now nginx >/dev/null 2>&1');
+        }
+        emit('✓ nginx ready', 'ok');
+
+        // 2. Clone or update repository
+        emit(`── [2/6] Syncing repository to ${resolvedDir} ──`, 'cmd');
+        const dirChk = await sshExec(client, `test -d "${resolvedDir}/.git" && echo YES || echo NO`);
+        if (String(dirChk.stdout || '').includes('YES')) {
+          const gCode = await sshExecStream(client, `cd "${resolvedDir}" && git fetch origin "${resolvedBranch}" 2>&1 && git reset --hard "origin/${resolvedBranch}" 2>&1`, (line) => { if (line.trim()) emit(line); });
+          if (gCode !== 0) throw new Error('git fetch/reset failed');
+        } else {
+          await sshExec(client, `mkdir -p "$(dirname "${resolvedDir}")"`);
+          const cCode = await sshExecStream(client, `git clone --branch "${resolvedBranch}" "${resolvedRepo}" "${resolvedDir}" 2>&1`, (line) => { if (line.trim()) emit(line); });
+          if (cCode !== 0) throw new Error('git clone failed');
+        }
+        emit(`✓ Repository synced (${resolvedBranch})`, 'ok');
+
+        // 3. Install dependencies
+        emit('── [3/6] Installing Node dependencies ──', 'cmd');
+        const npmCode = await sshExecStream(client, `cd "${resolvedDir}" && (npm ci --omit=dev --no-audit 2>&1 || npm install --omit=dev --no-audit 2>&1) | tail -25`, (line) => { if (line.trim()) emit(line); });
+        if (npmCode !== 0) throw new Error('npm install failed');
+        emit('✓ Dependencies installed', 'ok');
+
+        // 4. Write .env (from deploy_env_* settings + fallback runtime env keys so DB/CF connect cleanly)
+        emit('── [4/6] Writing panel .env configuration ──', 'cmd');
+        const envRows = await db.all(`SELECT key, value FROM settings WHERE key LIKE 'deploy_env_%' ORDER BY key`);
+        const envMap = {};
+        for (const r of envRows) {
+          const k = r.key.replace(/^deploy_env_/, '');
+          if (r.value != null && String(r.value) !== '') envMap[k] = String(r.value);
+        }
+        const carryKeys = [
+          'PORT', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SERVICE_KEY', 'SUPABASE_ANON_KEY',
+          'JWT_SECRET', 'ANTIBOT_SECRET', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_API_KEY', 'CLOUDFLARE_API_EMAIL',
+          'CLOUDFLARE_ACCOUNT_ID', 'PANEL_DOMAIN',
+        ];
+        for (const k of carryKeys) {
+          if (!envMap[k] && process.env[k]) envMap[k] = String(process.env[k]);
+        }
+        if (cleanDomain) {
+          envMap.PANEL_DOMAIN = cleanDomain;
+          envMap.ADMIN_HOST = cleanDomain;
+        }
+        envMap.PORT = envMap.PORT || resolvedPort;
+        envMap.NODE_ENV = envMap.NODE_ENV || 'production';
+
+        const envLines = Object.entries(envMap).map(([k, v]) => `${k}="${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+        const b64Env = Buffer.from(envLines.join('\n') + '\n').toString('base64');
+        await sshExec(client, `echo '${b64Env}' | base64 -d > "${resolvedDir}/.env" && chmod 600 "${resolvedDir}/.env"`);
+        emit(`✓ Wrote ${resolvedDir}/.env (${envLines.length} variables)`, 'ok');
+
+        // 5. Start or restart PM2
+        emit(`── [5/6] Starting PM2 process "${resolvedPm2}" ──`, 'cmd');
+        const pmDesc = await sshExec(client, `pm2 describe "${resolvedPm2}" 2>&1`);
+        if (String(pmDesc.stdout || '').includes('status') && !String(pmDesc.stdout || '').includes('errored')) {
+          await sshExecStream(client, `cd "${resolvedDir}" && pm2 restart "${resolvedPm2}" --update-env 2>&1`, (line) => { if (line.trim()) emit(line); });
+        } else {
+          await sshExecStream(client, `cd "${resolvedDir}" && PORT=${resolvedPort} pm2 start server.js --name "${resolvedPm2}" --env production 2>&1`, (line) => { if (line.trim()) emit(line); });
+        }
+        await sshExec(client, 'pm2 save 2>&1 || true');
+        emit(`✓ PM2 "${resolvedPm2}" online`, 'ok');
+
+        // 6. Configure nginx + Cloudflare DNS / Origin SSL
+        emit('── [6/6] Configuring nginx & DNS ──', 'cmd');
+        const effectiveDomain = cleanDomain || String(existingCfg.panel_domain || '').trim();
+        if (effectiveDomain) {
+          const sslInfo = await configurePanelCloudflareAndSsl({
+            db, client, domain: effectiveDomain, hostIp: cleanHost, emit,
+          });
+          let ngConf;
+          if (sslInfo.hasSsl) {
+            ngConf = [
+              `# ALP Admin Panel — ${effectiveDomain}`,
+              'server {',
+              '    listen 80; listen [::]:80;',
+              `    server_name ${effectiveDomain};`,
+              '    return 301 https://$host$request_uri;',
+              '}',
+              'server {',
+              '    listen 443 ssl http2; listen [::]:443 ssl http2;',
+              `    server_name ${effectiveDomain};`,
+              `    ssl_certificate     ${sslInfo.certPath};`,
+              `    ssl_certificate_key ${sslInfo.keyPath};`,
+              '    ssl_protocols       TLSv1.2 TLSv1.3;',
+              '    client_max_body_size 50M;',
+              '    location / {',
+              `        proxy_pass http://127.0.0.1:${resolvedPort};`,
+              '        proxy_http_version 1.1;',
+              '        proxy_set_header Upgrade $http_upgrade;',
+              '        proxy_set_header Connection "upgrade";',
+              '        proxy_set_header Host $host;',
+              '        proxy_set_header X-Real-IP $remote_addr;',
+              '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+              '        proxy_set_header X-Forwarded-Proto $scheme;',
+              '        proxy_cache_bypass $http_upgrade;',
+              '    }',
+              '}',
+            ].join('\n');
+          } else {
+            ngConf = [
+              `# ALP Admin Panel — ${effectiveDomain}`,
+              'server {',
+              '    listen 80; listen [::]:80;',
+              `    server_name ${effectiveDomain};`,
+              '    client_max_body_size 50M;',
+              '    location / {',
+              `        proxy_pass http://127.0.0.1:${resolvedPort};`,
+              '        proxy_http_version 1.1;',
+              '        proxy_set_header Upgrade $http_upgrade;',
+              '        proxy_set_header Connection "upgrade";',
+              '        proxy_set_header Host $host;',
+              '        proxy_set_header X-Real-IP $remote_addr;',
+              '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+              '        proxy_set_header X-Forwarded-Proto $scheme;',
+              '        proxy_cache_bypass $http_upgrade;',
+              '    }',
+              '}',
+            ].join('\n');
+          }
+          const b64Ng = Buffer.from(ngConf + '\n').toString('base64');
+          await sshExec(client, `echo '${b64Ng}' | base64 -d > /etc/nginx/sites-available/alp && ln -sf /etc/nginx/sites-available/alp /etc/nginx/sites-enabled/alp`);
+          const ngTest = await sshExec(client, 'nginx -t 2>&1');
+          if ((ngTest.stdout + ngTest.stderr).includes('successful')) {
+            await sshExec(client, 'systemctl reload nginx 2>&1');
+            emit(`✓ nginx serving panel for ${effectiveDomain}`, 'ok');
+          } else {
+            emit(`⚠ nginx test warning: ${(ngTest.stdout + ngTest.stderr).trim()}`, 'warn');
+          }
+        } else {
+          const catchallChk = await sshExec(client, 'test -f /etc/nginx/sites-enabled/_default-catchall && echo YES || echo NO');
+          if (String(catchallChk.stdout || '').includes('YES')) {
+            emit(`⚠ Websites catch-all nginx rule active on ${cleanHost} — set a Panel Domain so nginx routes cleanly without touching hosted sites`, 'warn');
+          } else {
+            const ngConf = [
+              '# ALP Admin Panel (default port 80)',
+              'server {',
+              '    listen 80 default_server;',
+              '    server_name _;',
+              '    client_max_body_size 50M;',
+              '    location / {',
+              `        proxy_pass http://127.0.0.1:${resolvedPort};`,
+              '        proxy_http_version 1.1;',
+              '        proxy_set_header Upgrade $http_upgrade;',
+              '        proxy_set_header Connection "upgrade";',
+              '        proxy_set_header Host $host;',
+              '        proxy_set_header X-Real-IP $remote_addr;',
+              '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+              '        proxy_cache_bypass $http_upgrade;',
+              '    }',
+              '}',
+            ].join('\n');
+            const b64Ng = Buffer.from(ngConf + '\n').toString('base64');
+            await sshExec(client, `echo '${b64Ng}' | base64 -d > /etc/nginx/sites-available/alp && ln -sf /etc/nginx/sites-available/alp /etc/nginx/sites-enabled/alp && rm -f /etc/nginx/sites-enabled/default`);
+            const ngTest = await sshExec(client, 'nginx -t 2>&1');
+            if ((ngTest.stdout + ngTest.stderr).includes('successful')) {
+              await sshExec(client, 'systemctl reload nginx 2>&1');
+              emit(`✓ nginx configured on http://${cleanHost}/`, 'ok');
+            }
+          }
+        }
+
+        client.end();
+        client = null;
+        metricsCache.clear();
+        session.status = 'done';
+        sessionEmit(session, {
+          type: 'done',
+          ok: true,
+          message: `✓ Panel is now hosted and running on ${cleanHost}${effectiveDomain ? ` (${effectiveDomain})` : ''}`,
+        });
+      } catch (err) {
+        if (client) try { client.end(); } catch {}
+        session.status = 'error';
+        sessionEmit(session, { type: 'error', message: err.message || 'Panel setup failed' });
       }
     })();
   } catch (e) {

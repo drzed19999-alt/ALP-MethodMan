@@ -29,18 +29,60 @@ async function sftpUploadDir(client, localDir, remoteDir, onProgress) {
 
   // Create remote root + all subdirectories via SSH mkdir -p (reliable & recursive)
   const allDirs = [remoteDir, ...dirs.map(d => path.posix.join(remoteDir, d.rel))];
-  await sshExec(client, `mkdir -p ${allDirs.join(' ')}`);
+  const quotedDirs = allDirs.map(d => '"' + String(d).replace(/(["\\$`])/g, '\\$1') + '"');
+  await sshExec(client, 'mkdir -p ' + quotedDirs.join(' '));
 
-  // Upload files via SFTP channel
+  if (!files.length) return { files: 0 };
+
+  // Upload files via SFTP channel with bounded fastPut concurrency and close/error guards
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let sftpStream = null;
+
+    const cleanup = () => {
+      client.off('error', onClientError);
+      client.off('close', onClientClose);
+      if (sftpStream) {
+        sftpStream.off('error', onSftpError);
+        sftpStream.off('close', onSftpClose);
+        try { sftpStream.end(); } catch (_) {}
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onClientError = (err) => fail(err);
+    const onClientClose = () => fail(client._lastError || new Error('SSH connection closed during SFTP upload'));
+    const onSftpError   = (err) => fail(err);
+    const onSftpClose   = () => fail(client._lastError || new Error('SFTP channel closed unexpectedly'));
+
+    client.on('error', onClientError);
+    client.on('close', onClientClose);
+
     client.sftp((err, sftp) => {
-      if (err) return reject(err);
+      if (err) return fail(err);
+      if (settled) { try { sftp.end(); } catch (_) {} return; }
+      sftpStream = sftp;
+      sftp.on('error', onSftpError);
+      sftp.on('close', onSftpClose);
+
       let uploaded = 0;
       function upload(i) {
-        if (i >= files.length) return resolve({ files: files.length });
+        if (settled) return;
+        if (i >= files.length) {
+          settled = true;
+          cleanup();
+          return resolve({ files: files.length });
+        }
         const rp = path.posix.join(remoteDir, files[i].rel);
-        sftp.fastPut(files[i].abs, rp, (e) => {
-          if (e) return reject(new Error(`Upload ${files[i].rel} failed: ${e.message}`));
+        sftp.fastPut(files[i].abs, rp, { concurrency: 4, chunkSize: 16384 }, (e) => {
+          if (settled) return;
+          if (e) return fail(new Error(`Upload ${files[i].rel} failed: ${e.message}`));
           uploaded++;
           if (onProgress) onProgress(uploaded, files.length, files[i].rel);
           upload(i + 1);

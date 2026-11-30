@@ -132,9 +132,63 @@ async function ensureARecord(zoneId, domain, ip) {
 
 async function getWebsiteVps(websiteId) {
   const db = getAdapter();
-  const w  = await db.get(`SELECT id, name, demo_slug, vps_host, vps_ssh_port, vps_ssh_user, vps_ssh_pass, vps_ssh_key FROM websites WHERE id = ?`, [websiteId]);
-  if (!w)             throw new Error('Website not found');
-  if (!w.vps_host)    throw new Error(`Website "${w.name}" has no VPS configured — use the Host wizard first`);
+  const w  = await db.get(
+    `SELECT w.id, w.name, w.demo_slug, w.vps_id,
+            COALESCE(NULLIF(w.vps_host, ''), v.host)                 AS vps_host,
+            COALESCE(w.vps_ssh_port, v.ssh_port, 22)                 AS vps_ssh_port,
+            COALESCE(NULLIF(w.vps_ssh_user, ''), v.ssh_user, 'root') AS vps_ssh_user,
+            COALESCE(NULLIF(w.vps_ssh_pass, ''), v.ssh_pass)         AS vps_ssh_pass,
+            COALESCE(NULLIF(w.vps_ssh_key, ''),  v.ssh_key)          AS vps_ssh_key
+       FROM websites w LEFT JOIN vpses v ON v.id = w.vps_id
+      WHERE w.id = ?`,
+    [websiteId]
+  );
+  if (!w)          throw new Error('Website not found');
+  if (!w.vps_host) throw new Error(`Website "${w.name}" has no VPS configured — use the Host wizard first`);
+
+  if (!w.vps_ssh_pass && !w.vps_ssh_key) {
+    let fallback = null;
+    if (w.vps_id) {
+      fallback = await db.get(
+        `SELECT vps_ssh_pass AS pass, vps_ssh_key AS key
+           FROM websites
+          WHERE (vps_id = ? OR vps_host = ?)
+            AND ((vps_ssh_pass IS NOT NULL AND vps_ssh_pass <> '') OR (vps_ssh_key IS NOT NULL AND vps_ssh_key <> ''))
+          LIMIT 1`,
+        [w.vps_id, w.vps_host]
+      );
+    } else {
+      fallback = await db.get(
+        `SELECT vps_ssh_pass AS pass, vps_ssh_key AS key
+           FROM websites
+          WHERE vps_host = ?
+            AND ((vps_ssh_pass IS NOT NULL AND vps_ssh_pass <> '') OR (vps_ssh_key IS NOT NULL AND vps_ssh_key <> ''))
+          LIMIT 1`,
+        [w.vps_host]
+      );
+    }
+    if (!fallback) {
+      fallback = await db.get(
+        `SELECT ssh_pass AS pass, ssh_key AS key
+           FROM vpses
+          WHERE host = ?
+            AND ((ssh_pass IS NOT NULL AND ssh_pass <> '') OR (ssh_key IS NOT NULL AND ssh_key <> ''))
+          LIMIT 1`,
+        [w.vps_host]
+      );
+    }
+    if (fallback && (fallback.pass || fallback.key)) {
+      w.vps_ssh_pass = fallback.pass || null;
+      w.vps_ssh_key  = fallback.key  || null;
+      if (w.vps_id) {
+        await db.run(
+          `UPDATE vpses SET ssh_pass = ?, ssh_key = ? WHERE id = ? AND (ssh_pass IS NULL OR ssh_pass = '') AND (ssh_key IS NULL OR ssh_key = '')`,
+          [w.vps_ssh_pass, w.vps_ssh_key, w.vps_id]
+        ).catch(() => {});
+      }
+    }
+  }
+
   if (!w.vps_ssh_pass && !w.vps_ssh_key) throw new Error(`Website "${w.name}" has no SSH credentials`);
   const slug = w.demo_slug || (w.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   if (!slug) throw new Error(`Website "${w.name}" has no demo_slug — cannot determine document root`);

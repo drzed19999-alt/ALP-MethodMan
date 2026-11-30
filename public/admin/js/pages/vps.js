@@ -26,6 +26,10 @@ const VpsPage = (() => {
   let _abort = null;
   let _closeSiteActionPop = null;
 
+  function isUnrestrictedGod() {
+    return !!(window.ALPAuth && window.ALPAuth.isGod && window.ALPAuth.isGod() && !localStorage.getItem('alp_as_user'));
+  }
+
   const POLL_MS = 30_000;
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -355,6 +359,9 @@ const VpsPage = (() => {
         .vps2-act-btn.primary:hover { background:rgba(212,175,55,.12); }
         .vps2-act-btn.warning { color:#fbbf24;border-color:rgba(245,158,11,.28); }
         .vps2-act-btn.warning:hover { background:rgba(245,158,11,.1); }
+        .vps2-act-btn.panel-promote { color:#fbbf24;border-color:rgba(251,191,36,.32);background:rgba(251,191,36,.08); }
+        .vps2-act-btn.panel-promote:hover { background:rgba(251,191,36,.16); }
+        [data-theme='light'] .vps2-act-btn.panel-promote { color:#b45309;border-color:rgba(180,83,9,.32);background:rgba(245,158,11,.1); }
         .vps2-act-btn:disabled { opacity:.5;cursor:not-allowed; }
 
         .vps2-sites-tbl-wrap { width:100%; }
@@ -787,15 +794,20 @@ const VpsPage = (() => {
            ${count} Website${count !== 1 ? 's' : ''}
          </button>`
       : '';
-    const deployBtn = v.is_panel ? '' : `
+    const canDeploySite = !v.is_panel || !!v.vps_id;
+    const deployBtn = canDeploySite ? `
         <button class="vps2-act-btn primary" data-deploy-to-vps="${esc(v.host)}" style="${count ? '' : 'flex:1;'}justify-content:center;gap:8px;padding:8px 14px;">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12l7-7 7 7"/></svg>
           Deploy Website
-        </button>`;
-    if (!sitesBtn && !deployBtn) return '';
+        </button>` : '';
+    const promotePanelBtn = (!v.is_panel && isUnrestrictedGod()) ? `
+        <button class="vps2-act-btn panel-promote" data-set-panel-vps="${esc(v.host)}" title="Attach or install the Admin Panel on this server (God only)" style="justify-content:center;gap:7px;padding:8px 14px;">
+          🎛 Host Panel
+        </button>` : '';
+    if (!sitesBtn && !deployBtn && !promotePanelBtn) return '';
     return `
       <div class="vps2-card-footer">
-        ${sitesBtn}${deployBtn}
+        ${sitesBtn}${deployBtn}${promotePanelBtn}
       </div>`;
   }
 
@@ -1179,6 +1191,13 @@ const VpsPage = (() => {
       e.preventDefault();
       e.stopPropagation();
       return _openDeployToVpsModal(deployBtn.dataset.deployToVps);
+    }
+
+    const setPanelBtn = e.target.closest('button[data-set-panel-vps]');
+    if (setPanelBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      return _openPromoteToPanelModal(setPanelBtn.dataset.setPanelVps);
     }
 
     const btn = e.target.closest('button[data-site-action], button[data-vps-action], button[data-panel-action]');
@@ -1599,6 +1618,126 @@ const VpsPage = (() => {
         const isKey = r.value === 'key' && r.checked;
         ctx.modal.querySelector('#pvps-pass').style.display = isKey ? 'none' : 'block';
         ctx.modal.querySelector('#pvps-key').style.display  = isKey ? 'block' : 'none';
+      });
+    });
+  }
+
+  // ── Promote Existing VPS to Panel VPS (god-only) ─────────────────────────
+  async function _openPromoteToPanelModal(host) {
+    if (!isUnrestrictedGod()) {
+      if (window.showToast) window.showToast('Panel VPS is god-only', 'warning');
+      return;
+    }
+    let defaults = {};
+    try {
+      defaults = await window.ALPApi._request('GET', '/api/vps-dashboard/panel-defaults') || {};
+    } catch (_) {}
+
+    const prevNotice = defaults.current_panel_host && defaults.current_panel_host !== host
+      ? `<div style="margin-bottom:14px;padding:10px 12px;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.28);border-radius:8px;font-size:12px;color:var(--color-warning);line-height:1.5;">
+           This will switch the Panel VPS from <strong>${esc(defaults.current_panel_host)}</strong> to <strong>${esc(host)}</strong> using its stored SSH credentials. Any websites hosted on ${esc(host)} stay untouched.
+         </div>`
+      : `<div style="margin-bottom:14px;padding:10px 12px;background:rgba(20,184,166,.1);border:1px solid rgba(20,184,166,.28);border-radius:8px;font-size:12px;color:var(--color-success);line-height:1.5;">
+           Reuses the stored SSH credentials for <strong>${esc(host)}</strong> — no need to re-enter password or SSH key.
+         </div>`;
+
+    const bodyHtml = `
+      ${prevNotice}
+      <div class="vps2-form-grid">
+        <div style="grid-column:1/-1;">
+          <div class="vps2-modal-lbl">Mode</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <label class="vps2-auth-opt" style="flex:1;min-width:190px;">
+              <input type="radio" name="ppvps-mode" value="install" checked style="margin-right:6px;">
+              Install &amp; Start Panel Now
+            </label>
+            <label class="vps2-auth-opt" style="flex:1;min-width:190px;">
+              <input type="radio" name="ppvps-mode" value="link" style="margin-right:6px;">
+              Link Settings Only
+            </label>
+          </div>
+          <div id="ppvps-mode-hint" style="font-size:11px;color:var(--text-muted);line-height:1.45;">
+            Installs Node 22, PM2, clones the repo, copies panel .env / DB keys, configures nginx + Cloudflare DNS/SSL, and streams progress in Terminal.
+          </div>
+        </div>
+        <div style="grid-column:1/-1;">
+          <div class="vps2-modal-lbl">Panel Domain <span style="color:var(--text-muted);font-weight:400;text-transform:none;letter-spacing:0;">(optional)</span></div>
+          <input id="ppvps-domain" class="vps2-modal-input" type="text" placeholder="panel.example.com" value="${esc(defaults.panel_domain || '')}" />
+          <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">If your Cloudflare account manages this domain, its A record &amp; Origin SSL switch to ${esc(host)} automatically.</div>
+        </div>
+        <div id="ppvps-setup-fields" style="grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div style="grid-column:1/-1;">
+            <div class="vps2-modal-lbl">Git Repo URL <span style="color:var(--color-danger);">*</span></div>
+            <input id="ppvps-repo" class="vps2-modal-input" type="text" placeholder="https://github.com/..." value="${esc(defaults.git_repo || '')}" />
+          </div>
+          <div>
+            <div class="vps2-modal-lbl">Branch</div>
+            <input id="ppvps-branch" class="vps2-modal-input" type="text" value="${esc(defaults.git_branch || 'main')}" />
+          </div>
+          <div>
+            <div class="vps2-modal-lbl">App Directory</div>
+            <input id="ppvps-dir" class="vps2-modal-input" type="text" value="${esc(defaults.app_dir || '/var/www/alp')}" />
+          </div>
+        </div>
+      </div>
+    `;
+
+    const ctx = _openVpsModal({
+      title: `Host Panel on ${host}`,
+      subtitle: 'Recover or migrate the Admin Panel onto this existing server',
+      bodyHtml,
+      saveLabel: 'Attach & Install Panel',
+      onSave: async ({ showErr }) => {
+        const mode = (document.querySelector('input[name="ppvps-mode"]:checked') || {}).value || 'install';
+        const installNow = mode === 'install';
+        const panelDomain = document.getElementById('ppvps-domain').value.trim();
+        const gitRepo = document.getElementById('ppvps-repo').value.trim();
+        const gitBranch = document.getElementById('ppvps-branch').value.trim() || 'main';
+        const appDir = document.getElementById('ppvps-dir').value.trim() || '/var/www/alp';
+
+        if (installNow && !gitRepo) {
+          showErr('Git repository URL is required to install the panel');
+          return false;
+        }
+
+        const resp = await window.ALPApi._request('POST', '/api/vps-dashboard/set-panel-vps', {
+          host,
+          install_now: installNow,
+          panel_domain: panelDomain,
+          git_repo: gitRepo,
+          git_branch: gitBranch,
+          app_dir: appDir,
+        });
+
+        if (resp && resp.session_id) {
+          openTerminalStream(resp.session_id, `Hosting Panel on ${host}`, {
+            subtitle: panelDomain ? `Setting up ${panelDomain} → ${host}` : `Setting up panel on ${host}`,
+            onDone: async () => {
+              await loadContext();
+              await loadMetrics({ fresh: true });
+            },
+          });
+        } else {
+          if (window.showToast) window.showToast(resp?.message || `${host} is now set as the Panel VPS`, 'success');
+          await loadContext();
+          await loadMetrics({ fresh: true });
+        }
+      },
+    });
+
+    const saveBtn = ctx.modal.querySelector('#vps2-cm-save');
+    const setupFields = ctx.modal.querySelector('#ppvps-setup-fields');
+    const modeHint = ctx.modal.querySelector('#ppvps-mode-hint');
+    ctx.modal.querySelectorAll('input[name="ppvps-mode"]').forEach(r => {
+      r.addEventListener('change', () => {
+        const isInstall = r.value === 'install' && r.checked;
+        if (setupFields) setupFields.style.display = isInstall ? 'grid' : 'none';
+        if (saveBtn) saveBtn.textContent = isInstall ? 'Attach & Install Panel' : 'Link Panel VPS';
+        if (modeHint) {
+          modeHint.textContent = isInstall
+            ? 'Installs Node 22, PM2, clones the repo, copies panel .env / DB keys, configures nginx + Cloudflare DNS/SSL, and streams progress in Terminal.'
+            : 'Only updates the Panel VPS host & SSH settings (use when ALP is already running on this server).';
+        }
       });
     });
   }

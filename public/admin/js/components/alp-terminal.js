@@ -431,10 +431,12 @@ window.AlpTerminal = (function () {
       if (!evt || !evt.type) return;
 
       if (evt.type === 'log') {
-        term.log(evt.message, evt.level ? { level: evt.level } : undefined);
+        const text = evt.message != null ? evt.message : (evt.line != null ? evt.line : '');
+        term.log(text, evt.level ? { level: evt.level } : undefined);
       } else if (evt.type === 'step') {
-        if (evt.id) term.upsertStep(evt.id, evt.label || evt.id, evt.state || 'running');
-        if (evt.label && evt.state !== 'done') term.log(`── ${evt.label} ──`, { level: 'cmd' });
+        const stepState = evt.state || evt.status || 'running';
+        if (evt.id != null) term.upsertStep(evt.id, evt.label || String(evt.id), stepState);
+        if (evt.label && stepState === 'running') term.log(`── ${evt.label} ──`, { level: 'cmd' });
       } else if (evt.type === 'done') {
         finished = true;
         stopStream();
