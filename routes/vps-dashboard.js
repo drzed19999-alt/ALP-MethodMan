@@ -740,37 +740,42 @@ router.post('/add', requireAction('vps', 'control'), async (req, res) => {
   if (auth_mode === 'key' && !ssh_key)   return res.status(400).json({ error: 'SSH key is required' });
   if (auth_mode !== 'key' && !ssh_pass)  return res.status(400).json({ error: 'SSH password is required' });
 
-  const db = getAdapter();
-  const ownerId = req.effectiveUserId != null ? req.effectiveUserId : req.user.id;
+  let session, emit;
+  try {
+    const db = getAdapter();
+    const ownerId = req.effectiveUserId != null ? req.effectiveUserId : req.user.id;
 
-  const existing = await db.get(`SELECT id, owner_id FROM vpses WHERE host = ?`, [host]);
-  if (existing) {
-    if (existing.owner_id === ownerId) return res.status(409).json({ error: 'You already have a VPS registered with this host' });
-    return res.status(409).json({ error: 'This host is already registered by another user' });
+    const existing = await db.get(`SELECT id, owner_id FROM vpses WHERE host = ?`, [host]);
+    if (existing) {
+      if (existing.owner_id === ownerId) return res.status(409).json({ error: 'You already have a VPS registered with this host' });
+      return res.status(409).json({ error: 'This host is already registered by another user' });
+    }
+
+    await db.run(
+      `INSERT INTO vpses (owner_id, host, ssh_port, ssh_user, ssh_pass, ssh_key, label)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [ownerId, host, ssh_port || 22, ssh_user || 'root', auth_mode === 'key' ? null : ssh_pass, auth_mode === 'key' ? ssh_key : null, label || null]
+    );
+    await writeAudit(req, `Added standalone VPS ${host}`, 'vps', { host, label });
+    metricsCache.clear();
+
+    {
+      const actor = await actorLabel(req.user.id);
+      notifyOwnerAndGods(null, ownerId, {
+        type: 'info', event: 'vps_added',
+        title: 'VPS Added',
+        message: `${actor} added VPS ${label ? `"${label}" (${host})` : host}.`,
+        link: '/vps',
+      }, { actorId: req.user.id });
+    }
+
+    session = createSession('vps-provision');
+    emit = (msg) => sessionEmit(session, { type: 'log', message: msg });
+
+    res.json({ ok: true, host, session_id: session.id });
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
   }
-
-  await db.run(
-    `INSERT INTO vpses (owner_id, host, ssh_port, ssh_user, ssh_pass, ssh_key, label)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [ownerId, host, ssh_port || 22, ssh_user || 'root', auth_mode === 'key' ? null : ssh_pass, auth_mode === 'key' ? ssh_key : null, label || null]
-  );
-  await writeAudit(req, `Added standalone VPS ${host}`, 'vps', { host, label });
-  metricsCache.clear();
-
-  {
-    const actor = await actorLabel(req.user.id);
-    notifyOwnerAndGods(null, ownerId, {
-      type: 'info', event: 'vps_added',
-      title: 'VPS Added',
-      message: `${actor} added VPS ${label ? `"${label}" (${host})` : host}.`,
-      link: '/vps',
-    }, { actorId: req.user.id });
-  }
-
-  const session = createSession('vps-provision');
-  const emit = (msg) => sessionEmit(session, { type: 'log', message: msg });
-
-  res.json({ ok: true, host, session_id: session.id });
 
   // Provision in background
   (async () => {
@@ -827,25 +832,29 @@ router.post('/move-site', requireAction('vps', 'control'), async (req, res) => {
   if (!website_id || !target_vps_id) return res.status(400).json({ error: 'website_id and target_vps_id required' });
 
   const db = getAdapter();
+  let website, targetVps, slug, session, emit;
+  try {
+    website = await db.get(`SELECT id, name, demo_slug, owner_id, vps_id FROM websites WHERE id = ?`, [website_id]);
+    if (!website) return res.status(404).json({ error: 'website not found' });
+    if (req.effectiveUserId != null && Number(website.owner_id) !== Number(req.effectiveUserId)) {
+      return res.status(403).json({ error: 'not your website' });
+    }
 
-  const website = await db.get(`SELECT id, name, demo_slug, owner_id, vps_id FROM websites WHERE id = ?`, [website_id]);
-  if (!website) return res.status(404).json({ error: 'website not found' });
-  if (req.effectiveUserId != null && Number(website.owner_id) !== Number(req.effectiveUserId)) {
-    return res.status(403).json({ error: 'not your website' });
+    targetVps = await db.get(`SELECT id, host, ssh_port, ssh_user, ssh_pass, ssh_key FROM vpses WHERE id = ?`, [target_vps_id]);
+    if (!targetVps) return res.status(404).json({ error: 'target VPS not found' });
+
+    if (Number(website.vps_id) === Number(target_vps_id)) {
+      return res.json({ ok: true, message: 'already on that VPS', host: targetVps.host });
+    }
+
+    slug = website.demo_slug || (website.name || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+    session = createSession('move-site');
+    emit = (msg) => sessionEmit(session, { type: 'log', message: msg });
+
+    res.json({ ok: true, session_id: session.id, host: targetVps.host });
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
   }
-
-  const targetVps = await db.get(`SELECT id, host, ssh_port, ssh_user, ssh_pass, ssh_key FROM vpses WHERE id = ?`, [target_vps_id]);
-  if (!targetVps) return res.status(404).json({ error: 'target VPS not found' });
-
-  if (Number(website.vps_id) === Number(target_vps_id)) {
-    return res.json({ ok: true, message: 'already on that VPS', host: targetVps.host });
-  }
-
-  const slug = website.demo_slug || (website.name || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
-  const session = createSession('move-site');
-  const emit = (msg) => sessionEmit(session, { type: 'log', message: msg });
-
-  res.json({ ok: true, session_id: session.id, host: targetVps.host });
 
   // Run full deployment in background
   (async () => {
@@ -980,32 +989,36 @@ router.post('/assign', async (req, res) => {
   const { vps_id, owner_id } = req.body || {};
   if (!vps_id) return res.status(400).json({ error: 'vps_id required' });
 
-  const db = getAdapter();
-  const vps = await db.get(`SELECT id, host, owner_id FROM vpses WHERE id = ?`, [vps_id]);
-  if (!vps) return res.status(404).json({ error: 'VPS not found' });
+  try {
+    const db = getAdapter();
+    const vps = await db.get(`SELECT id, host, owner_id FROM vpses WHERE id = ?`, [vps_id]);
+    if (!vps) return res.status(404).json({ error: 'VPS not found' });
 
-  if (owner_id != null) {
-    const user = await db.get(`SELECT id, username FROM users WHERE id = ?`, [owner_id]);
-    if (!user) return res.status(404).json({ error: 'user not found' });
-    await db.run(`UPDATE vpses SET owner_id = ? WHERE id = ?`, [owner_id, vps_id]);
-    await writeAudit(req, `Assigned VPS ${vps.host} to user ${user.username}`, 'vps', { vps_id, host: vps.host, owner_id, username: user.username });
-    createNotification(null, owner_id, {
-      type: 'info', title: 'VPS Assigned',
-      message: `VPS ${vps.host} was assigned to you by Outlaws Team`,
-    }).catch(() => {});
-  } else {
-    const prevOwner = vps.owner_id;
-    await db.run(`UPDATE vpses SET owner_id = NULL WHERE id = ?`, [vps_id]);
-    await writeAudit(req, `Unassigned VPS ${vps.host} (owner cleared)`, 'vps', { vps_id, host: vps.host });
-    if (prevOwner && prevOwner !== req.user.id) {
-      createNotification(null, prevOwner, {
-        type: 'warning', title: 'VPS Unassigned',
-        message: `VPS ${vps.host} was unassigned from you by Outlaws Team`,
+    if (owner_id != null) {
+      const user = await db.get(`SELECT id, username FROM users WHERE id = ?`, [owner_id]);
+      if (!user) return res.status(404).json({ error: 'user not found' });
+      await db.run(`UPDATE vpses SET owner_id = ? WHERE id = ?`, [owner_id, vps_id]);
+      await writeAudit(req, `Assigned VPS ${vps.host} to user ${user.username}`, 'vps', { vps_id, host: vps.host, owner_id, username: user.username });
+      createNotification(null, owner_id, {
+        type: 'info', title: 'VPS Assigned',
+        message: `VPS ${vps.host} was assigned to you by Outlaws Team`,
       }).catch(() => {});
+    } else {
+      const prevOwner = vps.owner_id;
+      await db.run(`UPDATE vpses SET owner_id = NULL WHERE id = ?`, [vps_id]);
+      await writeAudit(req, `Unassigned VPS ${vps.host} (owner cleared)`, 'vps', { vps_id, host: vps.host });
+      if (prevOwner && prevOwner !== req.user.id) {
+        createNotification(null, prevOwner, {
+          type: 'warning', title: 'VPS Unassigned',
+          message: `VPS ${vps.host} was unassigned from you by Outlaws Team`,
+        }).catch(() => {});
+      }
     }
+    metricsCache.clear();
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
   }
-  metricsCache.clear();
-  res.json({ ok: true });
 });
 
 // ─── POST /remove ──────────────────────────────────────────────────────────
@@ -1111,28 +1124,36 @@ router.post('/detach-site', requireAction('vps', 'control'), async (req, res) =>
   const { website_id } = req.body || {};
   if (!website_id) return res.status(400).json({ error: 'website_id required' });
 
-  const db = getAdapter();
-  const w = await db.get(`SELECT id, name, slug, owner_id, vps_id, vps_host FROM websites WHERE id = ?`, [website_id]);
-  if (!w) return res.status(404).json({ error: 'Website not found' });
-  if (!w.vps_id && !w.vps_host) return res.status(400).json({ error: 'Website is not assigned to any VPS' });
+  try {
+    const db = getAdapter();
+    const w = await db.get(`SELECT id, name, demo_slug, owner_id, vps_id, vps_host FROM websites WHERE id = ?`, [website_id]);
+    if (!w) return res.status(404).json({ error: 'Website not found' });
+    if (req.effectiveUserId != null && Number(w.owner_id) !== Number(req.effectiveUserId)) {
+      return res.status(403).json({ error: 'not your website' });
+    }
+    if (!w.vps_id && !w.vps_host) return res.status(400).json({ error: 'Website is not assigned to any VPS' });
 
-  await db.run(
-    `UPDATE websites SET vps_id = NULL, vps_host = NULL, vps_ssh_pass = NULL, vps_ssh_key = NULL WHERE id = ?`,
-    [website_id]
-  );
-  await writeAudit(req, `Detached website ${w.name || w.slug} from VPS`, 'vps', {
-    website_id, name: w.name, slug: w.slug, vps_id: w.vps_id, vps_host: w.vps_host,
-  });
+    const siteSlug = w.demo_slug || '';
+    await db.run(
+      `UPDATE websites SET vps_id = NULL, vps_host = NULL, vps_ssh_pass = NULL, vps_ssh_key = NULL WHERE id = ?`,
+      [website_id]
+    );
+    await writeAudit(req, `Detached website ${w.name || siteSlug} from VPS`, 'vps', {
+      website_id, name: w.name, slug: siteSlug, vps_id: w.vps_id, vps_host: w.vps_host,
+    });
 
-  if (w.owner_id && w.owner_id !== req.user.id) {
-    createNotification(null, w.owner_id, {
-      type: 'warning', title: 'Website Detached',
-      message: `"${w.name || w.slug}" was detached from VPS ${w.vps_host || ''} by Outlaws Team`,
-    }).catch(() => {});
+    if (w.owner_id && w.owner_id !== req.user.id) {
+      createNotification(null, w.owner_id, {
+        type: 'warning', title: 'Website Detached',
+        message: `"${w.name || siteSlug}" was detached from VPS ${w.vps_host || ''} by Outlaws Team`,
+      }).catch(() => {});
+    }
+
+    metricsCache.clear();
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
   }
-
-  metricsCache.clear();
-  res.json({ ok: true });
 });
 
 module.exports = router;
