@@ -95,6 +95,47 @@ window.WebsiteDeployWizard = (function () {
   }
 
   let _escHandler = null;
+  let _isRunning = false;
+  let _canForceClose = false;
+  let _stallTimer = null;
+  let _lastActivityAt = 0;
+
+  function setWizardRunning(running) {
+    _isRunning = Boolean(running);
+    _canForceClose = false;
+    if (_stallTimer) { clearInterval(_stallTimer); _stallTimer = null; }
+    const closeBtn = document.getElementById('wdw-close');
+    const setupBtn = document.getElementById('wdw-setup');
+    const quickBtn = document.getElementById('wdw-quick');
+    const saveBtn  = document.getElementById('wdw-save');
+    if (closeBtn) {
+      closeBtn.disabled = _isRunning;
+      closeBtn.style.opacity = _isRunning ? '0.35' : '';
+      closeBtn.style.cursor  = _isRunning ? 'not-allowed' : 'pointer';
+      closeBtn.title = _isRunning ? 'Deployment in progress — wait until finished' : 'Close';
+    }
+    if (setupBtn) setupBtn.disabled = _isRunning;
+    if (quickBtn) quickBtn.disabled = _isRunning;
+    if (saveBtn)  saveBtn.disabled  = _isRunning;
+
+    if (_isRunning) {
+      _lastActivityAt = Date.now();
+      _stallTimer = setInterval(() => {
+        if (!_isRunning) { clearInterval(_stallTimer); _stallTimer = null; return; }
+        if (Date.now() - _lastActivityAt >= 60000) {
+          _canForceClose = true;
+          if (closeBtn) {
+            closeBtn.disabled = false;
+            closeBtn.style.opacity = '1';
+            closeBtn.style.cursor = 'pointer';
+            closeBtn.title = 'Stream stalled — click to force close';
+          }
+          clearInterval(_stallTimer);
+          _stallTimer = null;
+        }
+      }, 2000);
+    }
+  }
 
   function render() {
     const w = currentWebsite;
@@ -382,7 +423,13 @@ window.WebsiteDeployWizard = (function () {
     bindActions();
   }
 
-  function close() {
+  function close(opts) {
+    const force = Boolean(opts && opts.force === true);
+    if (_isRunning && !_canForceClose && !force) {
+      window.showToast?.('⏳ Deployment in progress — please wait until it finishes', 'warning');
+      return;
+    }
+    setWizardRunning(false);
     if (_escHandler) { document.removeEventListener('keydown', _escHandler); _escHandler = null; }
     document.getElementById('wdw-modal')?.remove();
     currentWebsite = null;
@@ -391,7 +438,7 @@ window.WebsiteDeployWizard = (function () {
 
   function bindActions() {
     const modal = document.getElementById('wdw-modal');
-    document.getElementById('wdw-close')?.addEventListener('click', close);
+    document.getElementById('wdw-close')?.addEventListener('click', () => close());
     modal?.addEventListener('click', (e) => { if (e.target === modal) close(); });
     if (_escHandler) document.removeEventListener('keydown', _escHandler);
     _escHandler = (e) => { if (e.key === 'Escape') close(); };
@@ -500,16 +547,19 @@ window.WebsiteDeployWizard = (function () {
   // ── Setup / Deploy runner + SSE ───────────────────────────────────────────
 
   async function runSetup(quick) {
+    if (_isRunning) return;
     // Save first
     await saveConfig();
     const endpoint = quick ? 'deploy' : 'setup';
     const label    = quick ? 'Redeploying' : 'Setting up server';
     try {
+      setWizardRunning(true);
       const r = await window.ALPApi._request('POST', `/api/website-deploy/${currentWebsite.id}/${endpoint}`);
       currentDeployId = r.deployId;
       openTerminal(label);
       startSSE(r.deployId);
     } catch (e) {
+      setWizardRunning(false);
       window.showToast('Failed to start: ' + e.message, 'error');
     }
   }
@@ -557,6 +607,7 @@ window.WebsiteDeployWizard = (function () {
   }
 
   function finishRun(evt) {
+    setWizardRunning(false);
     document.getElementById('wdw-term-status').style.background = evt.success ? '#28c840' : '#ff5f57';
     document.getElementById('wdw-term-status').style.animation = 'none';
     document.getElementById('wdw-term-title').textContent = evt.success ? `Done in ${evt.duration}s` : 'Deploy failed';
@@ -633,12 +684,13 @@ window.WebsiteDeployWizard = (function () {
 
     es.onmessage = (e) => {
       receivedAny = true;
+      _lastActivityAt = Date.now();
       try {
         const evt = JSON.parse(e.data);
         if      (evt.type === 'step')  renderStep(evt.id, evt.label, evt.status);
         else if (evt.type === 'log')   appendLog(evt.line, evt.level);
         else if (evt.type === 'done')  { finishRun(evt); es.close(); }
-        else if (evt.type === 'error') { appendLog(evt.message, 'error'); es.close(); }
+        else if (evt.type === 'error') { setWizardRunning(false); appendLog(evt.message, 'error'); es.close(); }
         else appendLog('[unknown event] ' + JSON.stringify(evt), 'warn');
       } catch (err) {
         appendLog('Parse error on event: ' + err.message, 'error');
@@ -646,6 +698,7 @@ window.WebsiteDeployWizard = (function () {
     };
 
     es.onerror = (e) => {
+      setWizardRunning(false);
       if (!opened) {
         appendLog('✗ Stream failed to connect — likely 401 unauthorized. Check browser DevTools → Network tab.', 'error');
       } else if (!receivedAny) {
@@ -672,6 +725,22 @@ window.WebsiteDeployWizard = (function () {
   }
 
   async function quickDeploy(website) {
+    if (window.AlpTerminal && typeof window.AlpTerminal.streamModal === 'function') {
+      try {
+        const r = await window.ALPApi._request('POST', `/api/website-deploy/${website.id}/deploy`);
+        if (!r || !r.deployId) throw new Error('No deploy session returned');
+        window.AlpTerminal.streamModal({
+          sessionId: r.deployId,
+          title: `Quick Redeploy — ${website.name}`,
+          subtitle: `xPages/${website.demo_slug || website.name}`,
+          lockWhileRunning: true,
+        });
+      } catch (e) {
+        window.showToast('Redeploy failed: ' + e.message, 'error');
+      }
+      return;
+    }
+
     currentWebsite = website;
     stepMap = {};
 

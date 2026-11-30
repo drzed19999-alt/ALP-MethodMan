@@ -1407,6 +1407,7 @@ const VpsPage = (() => {
       if (!resp?.session_id) throw new Error('no session id returned');
       openTerminalStream(resp.session_id, 'All-Server SSH Health Audit', {
         subtitle: 'Checking uptime, disk, RAM, nginx & antibot services across registered servers',
+        lockWhileRunning: false,
         onDone: () => loadMetrics({ fresh: true }),
       });
     } catch (e) {
@@ -1438,7 +1439,7 @@ const VpsPage = (() => {
 
   function openTerminalStream(sessionId, label, opts = {}) {
     if (_activeStreamHandle) {
-      try { _activeStreamHandle.close(); } catch (_) {}
+      try { _activeStreamHandle.close({ force: true }); } catch (_) {}
       _activeStreamHandle = null;
     }
     const handle = window.AlpTerminal.streamModal({
@@ -1446,6 +1447,8 @@ const VpsPage = (() => {
       title: label,
       subtitle: opts.subtitle,
       steps: opts.steps,
+      expectRestart: opts.expectRestart,
+      lockWhileRunning: opts.lockWhileRunning,
       onDone: (evt) => {
         if (!_destroyed && typeof opts.onDone === 'function') opts.onDone(evt);
       },
