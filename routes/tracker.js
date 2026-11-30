@@ -40,26 +40,29 @@ async function getPendingRedirect(db, sessionId, currentPage) {
       // the heartbeat never replays the same redirect.
       await db.run('DELETE FROM redirect_commands WHERE session_id = ?', [sessionId]);
 
-      // If website is hosted on its own domain, strip /<slug>/ prefix from target
-      // (e.g. "/investec/error" → "/error")
       let target = cmd.target_url;
-      const hasOwnDomain = (cmd.domain && cmd.domain_active) || (cmd.domain_alt && cmd.domain_alt_active) || cmd.live_domain;
-      if (hasOwnDomain && cmd.demo_slug) {
-        const esc = cmd.demo_slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        target = target.replace(new RegExp('^\\/demo\\/' + esc + '\\/', 'i'), '/');
-        target = target.replace(new RegExp('^\\/' + esc + '\\/', 'i'), '/');
+      if (cmd.demo_slug) {
+        target = redirectService.resolveRedirectTargetUrl({
+          targetUrl: target,
+          slug: cmd.demo_slug,
+          currentPage,
+          website: cmd,
+        });
       }
 
-      // Strip /demo/<slug>/ prefix for both sides so custom-domain paths
-      // compare correctly against stored /demo/slug/page URLs. Also strip a
-      // trailing .html so admin redirects to "/error" match a browser sitting
-      // on "/error.html" (the guard serves both from the same file).
-      const normPath = (u) => (u || '')
-        .split('?')[0]
-        .replace(/\/$/, '')
-        .replace(/^\/demo\/[^/]+\//i, '/')
-        .replace(/\.html?$/i, '')
-        .toLowerCase();
+      // Strip /demo/<slug>/ and /<slug>/ prefix for both sides so paths
+      // compare accurately against stored URLs. Also strip trailing .html.
+      const slugEsc = cmd.demo_slug ? String(cmd.demo_slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
+      const normPath = (u) => {
+        let p = (u || '').split('?')[0].replace(/\/$/, '');
+        if (slugEsc) {
+          p = p.replace(new RegExp('^\\/demo\\/' + slugEsc + '\\/', 'i'), '/')
+               .replace(new RegExp('^\\/' + slugEsc + '\\/', 'i'), '/');
+        } else {
+          p = p.replace(/^\/demo\/[^/]+\//i, '/');
+        }
+        return p.replace(/\.html?$/i, '').toLowerCase();
+      };
 
       if (normPath(target) !== normPath(currentPage)) {
         return target;
@@ -184,18 +187,19 @@ router.post('/init', async (req, res) => {
       const rule = await redirectService.evaluateRules(updatedSession, adminCount > 0);
       if (rule) {
         redirectUrl = rule.target_url;
-        // Strip slug prefix for sites hosted on their own domain
         try {
           const rw = await db.get(`
             SELECT w.demo_slug, w.domain, w.domain_active, w.domain_alt, w.domain_alt_active,
               (SELECT d.domain FROM domains d WHERE d.website_id = w.id AND d.status = 'live' LIMIT 1) AS live_domain
             FROM websites w WHERE w.id = ?
           `, [updatedSession.website_id]);
-          const hasOwn = rw && ((rw.domain && rw.domain_active) || (rw.domain_alt && rw.domain_alt_active) || rw.live_domain);
-          if (hasOwn && rw.demo_slug) {
-            const esc = rw.demo_slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            redirectUrl = redirectUrl.replace(new RegExp('^\\/demo\\/' + esc + '\\/', 'i'), '/');
-            redirectUrl = redirectUrl.replace(new RegExp('^\\/' + esc + '\\/', 'i'), '/');
+          if (rw && rw.demo_slug) {
+            redirectUrl = redirectService.resolveRedirectTargetUrl({
+              targetUrl: redirectUrl,
+              slug: rw.demo_slug,
+              currentPage: page,
+              website: rw,
+            });
           }
         } catch {}
       }

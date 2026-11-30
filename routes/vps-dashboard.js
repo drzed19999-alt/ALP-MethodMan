@@ -741,6 +741,9 @@ router.post('/action', requireAction('vps', 'control'), async (req, res) => {
                 { cmd: `pm2 list | head -5`,     label: 'pm2 list' },
               ];
               for (const step of steps) {
+                if (step.label === 'pm2 restart') {
+                  sessionEmit(session, { type: 'restarting', message: `↻ Restarting PM2 "${pm2Name}" — reconnecting once panel is back online…` });
+                }
                 sessionEmit(session, { type: 'log', message: `\n$ ${step.label}` });
                 const r = await sshExec(conn, step.cmd);
                 if (r.stdout) sessionEmit(session, { type: 'log', message: String(r.stdout).trim() });
@@ -1897,6 +1900,8 @@ router.post('/set-panel-vps', async (req, res) => {
               '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
               '        proxy_set_header X-Forwarded-Proto $scheme;',
               '        proxy_cache_bypass $http_upgrade;',
+              '        proxy_buffering off;',
+              '        proxy_read_timeout 3600s;',
               '    }',
               '}',
             ].join('\n');
@@ -1917,6 +1922,8 @@ router.post('/set-panel-vps', async (req, res) => {
               '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
               '        proxy_set_header X-Forwarded-Proto $scheme;',
               '        proxy_cache_bypass $http_upgrade;',
+              '        proxy_buffering off;',
+              '        proxy_read_timeout 3600s;',
               '    }',
               '}',
             ].join('\n');
@@ -1950,6 +1957,8 @@ router.post('/set-panel-vps', async (req, res) => {
               '        proxy_set_header X-Real-IP $remote_addr;',
               '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
               '        proxy_cache_bypass $http_upgrade;',
+              '        proxy_buffering off;',
+              '        proxy_read_timeout 3600s;',
               '    }',
               '}',
             ].join('\n');

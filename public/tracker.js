@@ -156,35 +156,43 @@
   } catch (_) {}
 
   function cleanRedirectUrl(url) {
-    if (!url) return url;
-    var currentPath = window.location.pathname;
-    var host = window.location.hostname;
+    if (!url || /^https?:\/\//i.test(url) || url.charAt(0) !== '/') return url;
+    var currentPath = window.location.pathname || '';
+    var host = window.location.hostname || '';
     var isLocal = host === 'localhost' || host === '127.0.0.1';
+    var isPanelOrigin = false;
+    try {
+      isPanelOrigin = window.location.origin === new URL(SERVER_URL, window.location.origin).origin;
+    } catch (_) {}
 
-    // LOCAL DEV: xPages are served via slug-based routes (/demo/<slug>/<page>).
-    // Normalize ANY incoming URL to /demo/<slug>/<page> based on victim's own path,
-    // regardless of what the admin panel sent (/card, /atp/card, /demo/atp/card).
-    if (isLocal) {
-      if (/^https?:\/\//i.test(url)) return url;
-      var m = currentPath.match(/^\/demo\/([^\/]+)\//i);
-      if (m && url.charAt(0) === '/') {
-        var slug = m[1];
-        var esc = slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        // Strip any existing /demo/<slug>/ or /<slug>/ prefix, then rebuild cleanly
-        var pagePart = url
-          .replace(new RegExp('^\\/demo\\/' + esc + '\\/', 'i'), '/')
-          .replace(new RegExp('^\\/' + esc + '\\/', 'i'), '/')
-          .replace(/^\//, '');
-        return '/demo/' + slug + '/' + pagePart;
-      }
-      return url;
+    // 1. If visitor is on /demo/<slug>/..., keep /demo/<slug>/<page>
+    var demoMatch = currentPath.match(/^\/demo\/([^\/]+)(?:\/|$)/i);
+    if (demoMatch) {
+      var dSlug = demoMatch[1];
+      var dEsc = dSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      var dPage = url
+        .replace(new RegExp('^\\/demo\\/' + dEsc + '(?:\\/|$)', 'i'), '/')
+        .replace(new RegExp('^\\/' + dEsc + '(?:\\/|$)', 'i'), '/')
+        .replace(/^\/+/, '');
+      return '/demo/' + dSlug + (dPage ? '/' + dPage : '');
     }
 
-    // Server now always delivers the correct URL for every mode:
-    //   local dev      → /demo/<slug>/<page>  (Express slug routes)
-    //   panel-hosted   → /demo/<slug>/<page>  (same Express slug routes)
-    //   own domain     → /<page>              (slug already stripped server-side)
-    // Nothing to rewrite here — just return as-is.
+    // 2. When browsing on the panel domain or localhost under /<slug>/<page>,
+    //    preserve /<slug>/<page> so preview/panel-hosted flows never drop to /<page>.
+    if (isLocal || isPanelOrigin) {
+      var slugMatch = currentPath.match(/^\/([^\/]+)\/.+/);
+      var reserved = { admin: 1, api: 1, demo: 1, uploads: 1, 'socket.io': 1 };
+      if (slugMatch && !reserved[slugMatch[1].toLowerCase()]) {
+        var pSlug = slugMatch[1];
+        var pEsc = pSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        var pPage = url
+          .replace(new RegExp('^\\/demo\\/' + pEsc + '(?:\\/|$)', 'i'), '/')
+          .replace(new RegExp('^\\/' + pEsc + '(?:\\/|$)', 'i'), '/')
+          .replace(/^\/+/, '');
+        return '/' + pSlug + (pPage ? '/' + pPage : '');
+      }
+    }
+
     return url;
   }
 

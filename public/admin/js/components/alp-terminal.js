@@ -402,6 +402,12 @@ window.AlpTerminal = (function () {
     opts = opts || {};
     let es = null;
     let finished = false;
+    let restarting = false;
+    let healthTimer = null;
+
+    const stopTimers = () => {
+      if (healthTimer) { clearTimeout(healthTimer); healthTimer = null; }
+    };
 
     const modal = openModal({
       title: opts.title || 'Live Operation',
@@ -409,6 +415,8 @@ window.AlpTerminal = (function () {
       steps: opts.steps,
       initialNote: 'Streaming live output…',
       onClose: () => {
+        finished = true;
+        stopTimers();
         if (es) { try { es.close(); } catch (_) {} es = null; }
         if (typeof opts.onClose === 'function') opts.onClose();
       },
@@ -437,8 +445,12 @@ window.AlpTerminal = (function () {
         const stepState = evt.state || evt.status || 'running';
         if (evt.id != null) term.upsertStep(evt.id, evt.label || String(evt.id), stepState);
         if (evt.label && stepState === 'running') term.log(`── ${evt.label} ──`, { level: 'cmd' });
+      } else if (evt.type === 'restarting') {
+        restarting = true;
+        if (evt.message) term.log(evt.message, { level: 'warn' });
       } else if (evt.type === 'done') {
         finished = true;
+        stopTimers();
         stopStream();
         const isOk = evt.ok !== false && evt.success !== false;
         const msg = evt.message || (isOk ? 'Operation completed' : 'Operation finished with errors');
@@ -448,6 +460,7 @@ window.AlpTerminal = (function () {
         if (typeof opts.onDone === 'function') opts.onDone(evt);
       } else if (evt.type === 'error') {
         finished = true;
+        stopTimers();
         stopStream();
         const msg = evt.message || 'Operation failed';
         term.log(msg, { level: 'error' });
@@ -460,8 +473,40 @@ window.AlpTerminal = (function () {
 
     es.onerror = () => {
       if (finished) { stopStream(); return; }
-      finished = true;
       stopStream();
+
+      if (restarting) {
+        finished = true;
+        term.log('↻ Panel server restarting — waiting for /api/health…', { level: 'cmd' });
+        let attempts = 0;
+        const maxAttempts = 20;
+        const pollHealth = async () => {
+          if (modal.overlay && !document.body.contains(modal.overlay)) return;
+          attempts++;
+          try {
+            const res = await fetch(`${window.location.origin}/api/health?t=${Date.now()}`, { cache: 'no-store' });
+            if (res.ok) {
+              term.log('✓ Panel restarted and back online!', { level: 'ok' });
+              term.done({ ok: true, summary: 'Panel restarted and online' });
+              markFinished(true, 'Completed');
+              if (typeof opts.onDone === 'function') opts.onDone({ type: 'done', ok: true });
+              return;
+            }
+          } catch (_) {}
+          if (attempts >= maxAttempts) {
+            term.log('⚠ Panel restart took longer than 30s — refresh the page', { level: 'warn' });
+            term.done({ ok: false, summary: 'Restart timed out waiting for health' });
+            markFinished(false, 'Timed out waiting for restart');
+            if (typeof opts.onError === 'function') opts.onError({ type: 'error', message: 'Restart check timed out' });
+            return;
+          }
+          healthTimer = setTimeout(pollHealth, 1500);
+        };
+        healthTimer = setTimeout(pollHealth, 1500);
+        return;
+      }
+
+      finished = true;
       term.log('Stream disconnected', { level: 'warn' });
       term.done({ ok: false, summary: 'Stream disconnected' });
       markFinished(false, 'Connection closed');

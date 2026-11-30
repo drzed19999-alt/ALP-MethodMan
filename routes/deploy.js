@@ -177,13 +177,15 @@ router.put('/config', async (req, res) => {
 // EventSource cannot send custom headers, so auth falls back to ?token query param.
 
 router.get('/stream', (req, res) => {
-  // Verify JWT from ?token query param (EventSource can't send headers)
-  let decoded;
+  // Verify JWT from ?token query param (EventSource can't send headers).
+  // ALP signs JWTs with `userId` (and legacy tokens may carry `id`).
+  let decoded, uid;
   try {
     const token = req.query.token;
     if (!token) { res.status(401).end(); return; }
     decoded = jwt.verify(token, config.jwt.secret);
-    if (!decoded || decoded.id == null) { res.status(401).end(); return; }
+    uid = decoded && (decoded.userId ?? decoded.id);
+    if (!decoded || uid == null) { res.status(401).end(); return; }
   } catch { res.status(401).end(); return; }
 
   const session = sessions.get(req.query.id);
@@ -194,7 +196,7 @@ router.get('/stream', (req, res) => {
     if (isPanelSession) {
       if (!isGodOrSuper) { res.status(403).end(); return; }
     } else if (session.ownerId != null) {
-      if (!isGodOrSuper && Number(decoded.id) !== Number(session.ownerId)) { res.status(403).end(); return; }
+      if (!isGodOrSuper && Number(uid) !== Number(session.ownerId)) { res.status(403).end(); return; }
     } else if (!isGodOrSuper) {
       res.status(403).end();
       return;
@@ -206,8 +208,12 @@ router.get('/stream', (req, res) => {
   res.setHeader('Connection',     'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
+  // Flush an immediate SSE comment so proxies (Cloudflare / nginx) open the stream right away
+  try { res.write(': connected\n\n'); } catch {}
 
-  const send = (evt) => res.write(`data: ${JSON.stringify(evt)}\n\n`);
+  const send = (evt) => {
+    try { res.write(`data: ${JSON.stringify(evt)}\n\n`); } catch {}
+  };
 
   if (!session) { send({ type: 'error', message: 'Stream session not found' }); return res.end(); }
 
@@ -216,15 +222,24 @@ router.get('/stream', (req, res) => {
 
   if (session.status !== 'running') return res.end();
 
+  const hb = setInterval(() => {
+    try { res.write(': ping\n\n'); } catch {}
+  }, 15000);
+
+  const cleanup = () => {
+    clearInterval(hb);
+    session.emitter.off('e', onEvent);
+  };
+
   const onEvent = (evt) => {
     send(evt);
     if (evt.type === 'done' || evt.type === 'error') {
-      session.emitter.off('e', onEvent);
+      cleanup();
       res.end();
     }
   };
   session.emitter.on('e', onEvent);
-  req.on('close', () => session.emitter.off('e', onEvent));
+  req.on('close', cleanup);
 });
 
 // ─── GET /api/deploy/env ─────────────────────────────────────────────────────
@@ -550,6 +565,7 @@ async function runDeploy(session, user) {
 
     // ── 6. Restart PM2
     const s6 = step(`Restarting "${cfg.pm2Name}" via PM2`);
+    emit({ type: 'restarting', message: `↻ Restarting PM2 "${cfg.pm2Name}"…` });
     const pm2Status = await sshExec(client, `pm2 describe ${cfg.pm2Name} 2>&1`);
     if (pm2Status.stdout.includes('status') && !pm2Status.stdout.includes('errored')) {
       await sshExecStream(client, `pm2 restart ${cfg.pm2Name} 2>&1`, log);
@@ -762,6 +778,8 @@ async function runSetup(session, user) {
       '        proxy_set_header X-Real-IP $remote_addr;',
       '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
       '        proxy_cache_bypass $http_upgrade;',
+      '        proxy_buffering off;',
+      '        proxy_read_timeout 3600s;',
       '        client_max_body_size 50M;',
       '    }',
       '}',
