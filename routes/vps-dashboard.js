@@ -29,7 +29,7 @@ const { sshConnect, sshExec } = require('../services/deploy/ssh');
 const { sftpUploadDir }       = require('../services/deploy/sftp');
 const { writeAudit }          = require('../services/audit');
 const CF                      = require('../services/providers/cloudflare');
-const { attachDomainToVps, sidecarPortFor } = require('../services/vpsDomain');
+const { attachDomainToVps, purgeWebsiteFromVps, sidecarPortFor } = require('../services/vpsDomain');
 const { deployAntibot, buildProxyLocations } = require('../services/antibot-vps/deploy');
 const { createNotification, notifyOwnerAndGods, notifyGods, actorLabel } = require('../services/notification');
 
@@ -824,6 +824,80 @@ router.post('/add', requireAction('vps', 'control'), async (req, res) => {
   })();
 });
 
+// ─── Cleanup helpers ────────────────────────────────────────────────────────
+async function resolveWebsiteVpsCreds(db, w) {
+  if (!w) return null;
+  let host = null, port = 22, user = 'root', pass = null, key = null;
+  if (w.vps_id) {
+    const v = await db.get(
+      `SELECT id, host, ssh_port, ssh_user, ssh_pass, ssh_key FROM vpses WHERE id = ?`,
+      [w.vps_id]
+    );
+    if (v) {
+      host = v.host;
+      port = v.ssh_port || 22;
+      user = v.ssh_user || 'root';
+      pass = v.ssh_pass || w.vps_ssh_pass || null;
+      key  = v.ssh_key  || w.vps_ssh_key  || null;
+    }
+  }
+  if (!host && w.vps_host) {
+    host = w.vps_host;
+    port = w.vps_ssh_port || 22;
+    user = w.vps_ssh_user || 'root';
+    pass = w.vps_ssh_pass || null;
+    key  = w.vps_ssh_key  || null;
+  }
+  if (!host) return null;
+  return { vpsId: w.vps_id || null, host, port, user, pass, key };
+}
+
+async function collectWebsiteDomains(db, websiteId, w) {
+  const domainRows = await db.all(
+    `SELECT id, domain, cf_zone_id, status FROM domains WHERE website_id = ? AND hosting_provider = 'vps'`,
+    [websiteId]
+  );
+  const names = new Set();
+  for (const r of domainRows) if (r.domain) names.add(String(r.domain).toLowerCase().trim());
+  if (w && w.deploy_domain) names.add(String(w.deploy_domain).toLowerCase().trim());
+  if (w && w.domain)        names.add(String(w.domain).toLowerCase().trim());
+  if (w && w.domain_alt) {
+    try {
+      const alts = typeof w.domain_alt === 'string' ? JSON.parse(w.domain_alt) : w.domain_alt;
+      if (Array.isArray(alts)) {
+        for (const a of alts) if (a && a.domain) names.add(String(a.domain).toLowerCase().trim());
+      }
+    } catch {}
+  }
+  return { domainRows, domainNames: Array.from(names).filter(Boolean) };
+}
+
+async function hasSiblingWithSameSlug(db, websiteId, slug, vpsId, hostIp) {
+  if (!slug) return false;
+  if (vpsId && hostIp) {
+    const r = await db.get(
+      `SELECT COUNT(*) as count FROM websites WHERE id <> ? AND demo_slug = ? AND (vps_id = ? OR vps_host = ?)`,
+      [websiteId, slug, vpsId, hostIp]
+    );
+    return Number(r?.count || 0) > 0;
+  }
+  if (vpsId) {
+    const r = await db.get(
+      `SELECT COUNT(*) as count FROM websites WHERE id <> ? AND demo_slug = ? AND vps_id = ?`,
+      [websiteId, slug, vpsId]
+    );
+    return Number(r?.count || 0) > 0;
+  }
+  if (hostIp) {
+    const r = await db.get(
+      `SELECT COUNT(*) as count FROM websites WHERE id <> ? AND demo_slug = ? AND vps_host = ?`,
+      [websiteId, slug, hostIp]
+    );
+    return Number(r?.count || 0) > 0;
+  }
+  return false;
+}
+
 // ─── POST /move-site ───────────────────────────────────────────────────────
 // Moves a website from its current VPS to a different one. Updates the
 // website's vps_id FK. The target VPS must exist in the vpses registry.
@@ -832,9 +906,9 @@ router.post('/move-site', requireAction('vps', 'control'), async (req, res) => {
   if (!website_id || !target_vps_id) return res.status(400).json({ error: 'website_id and target_vps_id required' });
 
   const db = getAdapter();
-  let website, targetVps, slug, session, emit;
+  let website, targetVps, slug, session, emit, prevCreds = null, prevDomains = [];
   try {
-    website = await db.get(`SELECT id, name, demo_slug, owner_id, vps_id FROM websites WHERE id = ?`, [website_id]);
+    website = await db.get(`SELECT * FROM websites WHERE id = ?`, [website_id]);
     if (!website) return res.status(404).json({ error: 'website not found' });
     if (req.effectiveUserId != null && Number(website.owner_id) !== Number(req.effectiveUserId)) {
       return res.status(403).json({ error: 'not your website' });
@@ -846,6 +920,10 @@ router.post('/move-site', requireAction('vps', 'control'), async (req, res) => {
     if (Number(website.vps_id) === Number(target_vps_id)) {
       return res.json({ ok: true, message: 'already on that VPS', host: targetVps.host });
     }
+
+    prevCreds = await resolveWebsiteVpsCreds(db, website);
+    const collected = await collectWebsiteDomains(db, website_id, website);
+    prevDomains = collected.domainNames;
 
     slug = website.demo_slug || (website.name || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
     session = createSession('move-site');
@@ -960,6 +1038,28 @@ router.post('/move-site', requireAction('vps', 'control'), async (req, res) => {
       }
 
       try { client.end(); } catch {}
+
+      // 6. Clean up previous VPS if we moved off a different host
+      if (prevCreds && prevCreds.host && prevCreds.host !== targetVps.host) {
+        emit(`Cleaning up previous VPS ${prevCreds.host}…`);
+        try {
+          const skipOldSlug = await hasSiblingWithSameSlug(db, website_id, slug, website.vps_id, prevCreds.host);
+          const cleanRes = await purgeWebsiteFromVps({
+            ...prevCreds,
+            slug,
+            domains: prevDomains,
+            skipSlugFiles: skipOldSlug,
+            onLog: (line) => emit(`[old-vps] ${line}`),
+          });
+          if (cleanRes.cleaned) {
+            emit(`✓ Removed old files, antibot & nginx configs from ${prevCreds.host}`);
+          } else {
+            emit(`⚠ Previous VPS cleanup skipped: ${cleanRes.reason || 'unknown'}`);
+          }
+        } catch (cleanErr) {
+          emit(`⚠ Previous VPS ${prevCreds.host} cleanup skipped (unreachable): ${cleanErr.message}`);
+        }
+      }
 
       const ok = dnsResults.filter(r => r.ok).length;
       const fail = dnsResults.filter(r => !r.ok).length;
@@ -1119,38 +1219,84 @@ router.post('/remove', requireAction('vps', 'control'), async (req, res) => {
 });
 
 // ─── POST /detach-site ─────────────────────────────────────────────────────
-// Unassigns a single website from its VPS without touching the remote box.
+// Purges the website's files, antibot service, and nginx/SSL configs from
+// the remote VPS (with graceful fallback if the VPS is offline), then
+// unassigns the website in the panel database.
 router.post('/detach-site', requireAction('vps', 'control'), async (req, res) => {
   const { website_id } = req.body || {};
   if (!website_id) return res.status(400).json({ error: 'website_id required' });
 
   try {
     const db = getAdapter();
-    const w = await db.get(`SELECT id, name, demo_slug, owner_id, vps_id, vps_host FROM websites WHERE id = ?`, [website_id]);
+    const w = await db.get(`SELECT * FROM websites WHERE id = ?`, [website_id]);
     if (!w) return res.status(404).json({ error: 'Website not found' });
     if (req.effectiveUserId != null && Number(w.owner_id) !== Number(req.effectiveUserId)) {
       return res.status(403).json({ error: 'not your website' });
     }
     if (!w.vps_id && !w.vps_host) return res.status(400).json({ error: 'Website is not assigned to any VPS' });
 
-    const siteSlug = w.demo_slug || '';
+    const siteSlug = w.demo_slug || (w.name || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+    const creds = await resolveWebsiteVpsCreds(db, w);
+    const { domainRows, domainNames } = await collectWebsiteDomains(db, website_id, w);
+    const skipSlugFiles = creds ? await hasSiblingWithSameSlug(db, website_id, siteSlug, w.vps_id, creds.host) : false;
+
+    let remoteCleaned = false;
+    let remoteWarning = null;
+    if (creds && creds.host) {
+      try {
+        const purgeRes = await purgeWebsiteFromVps({
+          ...creds,
+          slug: siteSlug,
+          domains: domainNames,
+          skipSlugFiles,
+        });
+        remoteCleaned = !!purgeRes.cleaned;
+        if (!remoteCleaned && purgeRes.reason) remoteWarning = purgeRes.reason;
+      } catch (sshErr) {
+        remoteWarning = sshErr.message || 'VPS unreachable';
+      }
+    }
+
     await db.run(
-      `UPDATE websites SET vps_id = NULL, vps_host = NULL, vps_ssh_pass = NULL, vps_ssh_key = NULL WHERE id = ?`,
+      `UPDATE websites
+          SET vps_id = NULL, vps_host = NULL, vps_ssh_pass = NULL, vps_ssh_key = NULL,
+              deploy_status = 'not_deployed'
+        WHERE id = ?`,
       [website_id]
     );
-    await writeAudit(req, `Detached website ${w.name || siteSlug} from VPS`, 'vps', {
-      website_id, name: w.name, slug: siteSlug, vps_id: w.vps_id, vps_host: w.vps_host,
+
+    // Step back attached VPS domain rows so DomainMonitor doesn't fire false Down alerts
+    for (const d of domainRows) {
+      if (['live', 'vps_configured', 'ssl_issued'].includes(d.status)) {
+        const nextStatus = d.cf_zone_id ? 'nameservers_active' : 'pending_nameservers';
+        await db.run(
+          `UPDATE domains SET status = ?, uptime_ok = NULL, ssl_status = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [nextStatus, d.id]
+        );
+      }
+    }
+
+    const targetHost = (creds && creds.host) || w.vps_host || '';
+    await writeAudit(req, `Detached website ${w.name || siteSlug} from VPS ${targetHost}${remoteCleaned ? ' (purged remote files)' : ' (DB unlink only)'}`, 'vps', {
+      website_id,
+      name: w.name,
+      slug: siteSlug,
+      vps_id: w.vps_id,
+      vps_host: targetHost,
+      remote_cleaned: remoteCleaned,
+      warning: remoteWarning,
+      domains_cleaned: domainNames,
     });
 
     if (w.owner_id && w.owner_id !== req.user.id) {
       createNotification(null, w.owner_id, {
         type: 'warning', title: 'Website Detached',
-        message: `"${w.name || siteSlug}" was detached from VPS ${w.vps_host || ''} by Outlaws Team`,
+        message: `"${w.name || siteSlug}" was removed from VPS ${targetHost} by Outlaws Team`,
       }).catch(() => {});
     }
 
     metricsCache.clear();
-    res.json({ ok: true });
+    res.json({ ok: true, remote_cleaned: remoteCleaned, warning: remoteWarning });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

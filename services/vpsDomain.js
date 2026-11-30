@@ -455,4 +455,95 @@ async function removeDomainFromVps({ websiteId, domain, onStep, onLog }) {
   }
 }
 
-module.exports = { attachDomainToVps, removeDomainFromVps, getWebsiteVps, sidecarPortFor };
+/**
+ * Completely purge a website's deployed footprint from a VPS:
+ *   • stops, disables & deletes alp-antibot-<slug>.service + logs + /opt/alp-antibot/<slug>
+ *   • deletes /var/www/<slug>
+ *   • deletes /etc/nginx/sites-{enabled,available}/<slug> and /etc/ssl/<slug>
+ *   • deletes /etc/nginx/sites-{enabled,available}/<domain> and /etc/ssl/<domain> for each domain
+ *   • tests & reloads nginx
+ *
+ * Strictly validates slug & domain names so malformed inputs can never run broad rm -rf.
+ */
+async function purgeWebsiteFromVps({
+  host,
+  port = 22,
+  user = 'root',
+  pass,
+  key,
+  slug,
+  domains = [],
+  skipSlugFiles = false,
+  timeoutMs = 15000,
+  onLog,
+}) {
+  const log = (line, lvl = 'info') => { if (onLog) onLog(line, lvl); };
+
+  if (!host || (!pass && !key)) {
+    return { cleaned: false, skipped: true, reason: 'missing SSH credentials' };
+  }
+
+  const safeSlug = (slug && /^[a-zA-Z0-9_-]+$/.test(String(slug))) ? String(slug) : null;
+  const safeDomains = Array.from(new Set(
+    (domains || [])
+      .map(d => String(d || '').toLowerCase().trim().replace(/^www\./, ''))
+      .filter(d => d && d !== 'default' && d !== '_default-catchall' && /^[a-z0-9.-]+$/.test(d))
+  ));
+
+  let client;
+  const timeout = new Promise((_, rej) =>
+    setTimeout(() => rej(new Error(`SSH timeout after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs)
+  );
+
+  try {
+    client = await Promise.race([
+      sshConnect({
+        host,
+        port: Number(port) || 22,
+        username: user || 'root',
+        password: pass || undefined,
+        privateKey: key || undefined,
+      }),
+      timeout,
+    ]);
+    log(`Connected to ${host}`, 'info');
+
+    if (!skipSlugFiles && safeSlug) {
+      const svc = `alp-antibot-${safeSlug}`;
+      const slugCmd = [
+        `systemctl stop ${svc} 2>/dev/null || true`,
+        `systemctl disable ${svc} 2>/dev/null || true`,
+        `rm -f /etc/systemd/system/${svc}.service /var/log/${svc}.log /var/log/${svc}.err.log`,
+        `systemctl daemon-reload 2>/dev/null || true`,
+        `rm -rf /opt/alp-antibot/${safeSlug}`,
+        `rm -rf /var/www/${safeSlug}`,
+        `rm -f /etc/nginx/sites-enabled/${safeSlug} /etc/nginx/sites-available/${safeSlug}`,
+        `rm -rf /etc/ssl/${safeSlug}`,
+      ].join(' && ');
+      await Promise.race([sshExec(client, slugCmd), timeout]);
+      log(`Removed /var/www/${safeSlug}, ${svc}, and slug nginx/SSL files`, 'success');
+    } else if (skipSlugFiles && safeSlug) {
+      log(`Skipped /var/www/${safeSlug} & sidecar (shared by another website on ${host})`, 'warn');
+    }
+
+    for (const dom of safeDomains) {
+      const domCmd = `rm -f /etc/nginx/sites-enabled/${dom} /etc/nginx/sites-available/${dom} && rm -rf /etc/ssl/${dom}`;
+      await Promise.race([sshExec(client, domCmd), timeout]);
+      log(`Removed nginx vhost & SSL cert for ${dom}`, 'success');
+    }
+
+    const test = await Promise.race([sshExec(client, 'nginx -t 2>&1'), timeout]);
+    if ((String(test.stdout || '') + String(test.stderr || '')).includes('successful')) {
+      await Promise.race([sshExec(client, 'systemctl reload nginx 2>&1 || true'), timeout]);
+      log('nginx reloaded ✓', 'success');
+    } else {
+      log('nginx test reported warnings after cleanup — skipped reload', 'warn');
+    }
+
+    return { cleaned: true, host, slug: safeSlug, domains: safeDomains };
+  } finally {
+    if (client) { try { client.end(); } catch {} }
+  }
+}
+
+module.exports = { attachDomainToVps, removeDomainFromVps, purgeWebsiteFromVps, getWebsiteVps, sidecarPortFor };

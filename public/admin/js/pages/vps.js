@@ -1020,13 +1020,19 @@ const VpsPage = (() => {
   async function _confirmDetachSite(websiteId, siteName, host, closeParent) {
     const ok = await window.AlpConfirm.danger({
       title: 'Remove website from VPS',
-      body:  `Remove <strong>${esc(siteName)}</strong> from <strong>${esc(host)}</strong>?<br><span style="color:#94a3b8;font-size:12px;">The website files on the remote server will not be deleted.</span>`,
-      confirmLabel: 'Remove from VPS',
+      htmlBody: true,
+      body: `Remove <strong>${esc(siteName)}</strong> from <strong>${esc(host)}</strong>?<br><span style="color:var(--text-secondary);font-size:12px;display:block;margin-top:6px;">This will delete its deployed files (<code>/var/www/…</code>), antibot service, and nginx/SSL configs on <strong>${esc(host)}</strong>, then unlink it in the panel. Your master files in <code>xPages/</code> stay untouched.</span>`,
+      confirmLabel: 'Purge & Remove',
     });
     if (!ok) return;
     try {
-      await window.ALPApi._request('POST', '/api/vps-dashboard/detach-site', { website_id: websiteId });
-      window.showToast(`${siteName} removed from ${host}`, 'success');
+      window.showToast(`Removing ${siteName} from ${host}…`, 'info');
+      const resp = await window.ALPApi._request('POST', '/api/vps-dashboard/detach-site', { website_id: websiteId });
+      if (resp && resp.warning) {
+        window.showToast(`${siteName} unlinked in panel — remote cleanup skipped (${resp.warning})`, 'warning');
+      } else {
+        window.showToast(`${siteName} purged and removed from ${host}`, 'success');
+      }
       if (closeParent) closeParent();
       await loadContext();
       await loadMetrics({ fresh: true });
