@@ -24,6 +24,7 @@ const VpsPage = (() => {
   let _healthStream = null;
   let _actionTermEl = null;
   let _abort = null;
+  let _closeSiteActionPop = null;
 
   const POLL_MS = 30_000;
 
@@ -355,42 +356,74 @@ const VpsPage = (() => {
         .vps2-sites-tbl-wrap { width:100%; }
         .vps2-sites-tbl { width:100%;border-collapse:collapse;table-layout:fixed; }
         .vps2-sites-tbl th {
-          text-align:left;padding:8px 10px;font-size:9px;font-weight:700;
-          text-transform:uppercase;letter-spacing:.8px;color:#64748b;
-          border-bottom:1px solid rgba(255,255,255,.06);
+          text-align:left;padding:9px 12px;font-size:9.5px;font-weight:700;
+          text-transform:uppercase;letter-spacing:.8px;color:var(--text-muted);
+          border-bottom:1px solid var(--border-subtle);
         }
         .vps2-sites-tbl td {
-          padding:10px;border-bottom:1px solid rgba(255,255,255,.04);
-          font-size:12px;color:#e2e8f0;vertical-align:middle;
+          padding:11px 12px;border-bottom:1px solid var(--border-subtle);
+          font-size:12px;color:var(--text-primary);vertical-align:middle;
           word-break:break-word;overflow-wrap:anywhere;
         }
-        .vps2-sites-tbl tr:hover td { background:rgba(255,255,255,.02); }
+        .vps2-sites-tbl tr:hover td { background:var(--bg-hover); }
         .vps2-sites-tbl tr:last-child td { border-bottom:0; }
+        .vps2-sites-actions-cell { text-align:right;white-space:nowrap; }
 
-        /* Actions dropdown — a compact "⋯ Actions" pill that expands a floating
-           panel with all 4 site actions. Native <details> so no extra JS. */
-        .vps2-site-menu { position:relative; }
-        .vps2-site-menu > summary {
-          list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:4px;
-          padding:5px 10px;background:rgba(255,255,255,.04);color:#cbd5e1;
-          border:1px solid rgba(255,255,255,.08);border-radius:6px;
-          font-size:11px;font-weight:600;font-family:inherit;transition:background .15s;
-          user-select:none;
+        /* Actions dropdown trigger + body-portaled popover (never clipped by modal overflow) */
+        .vps2-site-menu-btn {
+          display:inline-flex;align-items:center;justify-content:center;gap:5px;
+          padding:5px 11px;background:var(--bg-tertiary);color:var(--text-primary);
+          border:1px solid var(--border-primary);border-radius:7px;
+          font-size:11.5px;font-weight:600;font-family:inherit;cursor:pointer;
+          transition:background .15s,border-color .15s,color .15s;
+          user-select:none;white-space:nowrap;
         }
-        .vps2-site-menu > summary::-webkit-details-marker { display:none; }
-        .vps2-site-menu > summary:hover { background:rgba(255,255,255,.09); }
-        .vps2-site-menu[open] > summary {
-          background:rgba(20,184,166,.14);border-color:rgba(20,184,166,.4);color:#5eead4;
+        .vps2-site-menu-btn:hover { background:var(--bg-hover);border-color:var(--border-hover); }
+        .vps2-site-menu-btn.is-open {
+          background:rgba(20,184,166,.15);border-color:rgba(20,184,166,.5);color:#2dd4bf;
         }
-        .vps2-site-menu-panel {
-          position:absolute;right:0;top:calc(100% + 4px);z-index:100;
-          min-width:170px;padding:6px;display:flex;flex-direction:column;gap:4px;
-          background:linear-gradient(155deg,rgba(18,18,28,.98),rgba(10,10,18,.98));
-          border:1px solid rgba(20,184,166,.35);border-radius:10px;
-          box-shadow:0 12px 30px rgba(0,0,0,.6),0 0 20px rgba(20,184,166,.15);
+        [data-theme='light'] .vps2-site-menu-btn.is-open {
+          background:rgba(13,148,136,.12);border-color:rgba(13,148,136,.45);color:#0f766e;
         }
-        .vps2-site-menu-panel .vps2-act-btn {
-          width:100%;justify-content:flex-start;text-align:left;font-size:11px;
+
+        @keyframes vpsPopIn {
+          from { opacity:0; transform:translateY(-4px) scale(.98); }
+          to   { opacity:1; transform:translateY(0) scale(1); }
+        }
+        .vps2-site-pop {
+          position:fixed;z-index:calc(var(--z-modal, 600) + 60);
+          min-width:196px;padding:5px;display:flex;flex-direction:column;gap:2px;
+          background:var(--bg-elevated, #131722);
+          border:1px solid var(--border-primary);border-radius:11px;
+          box-shadow:0 18px 42px rgba(0,0,0,.62),0 0 0 1px rgba(20,184,166,.18);
+          animation:vpsPopIn .14s cubic-bezier(.2,.9,.3,1) both;
+        }
+        [data-theme='light'] .vps2-site-pop {
+          background:#ffffff;
+          box-shadow:0 14px 34px rgba(15,23,42,.16),0 0 0 1px rgba(15,23,42,.06);
+        }
+        .vps2-site-pop-item {
+          width:100%;display:flex;align-items:center;gap:9px;
+          padding:8px 11px;border:0;border-radius:7px;background:transparent;
+          color:var(--text-primary);font-size:12px;font-weight:600;font-family:inherit;
+          text-align:left;cursor:pointer;transition:background .12s,color .12s;
+          white-space:nowrap;
+        }
+        .vps2-site-pop-item:hover { background:var(--bg-hover); }
+        .vps2-site-pop-ico {
+          width:16px;text-align:center;font-size:12.5px;line-height:1;flex-shrink:0;
+        }
+        .vps2-site-pop-item--primary { color:#D4AF37; }
+        .vps2-site-pop-item--primary:hover { background:rgba(212,175,55,.11); }
+        .vps2-site-pop-item--warning { color:#fbbf24; }
+        .vps2-site-pop-item--warning:hover { background:rgba(245,158,11,.11); }
+        .vps2-site-pop-item--danger  { color:#f87171; }
+        .vps2-site-pop-item--danger:hover  { background:rgba(239,68,68,.12); }
+        [data-theme='light'] .vps2-site-pop-item--primary { color:#b45309; }
+        [data-theme='light'] .vps2-site-pop-item--warning { color:#b45309; }
+        [data-theme='light'] .vps2-site-pop-item--danger  { color:#dc2626; }
+        .vps2-site-pop-sep {
+          height:1px;background:var(--border-subtle);margin:4px 4px;
         }
 
         /* Narrow cards / phones — stack each row as a compact mini-card. */
@@ -401,21 +434,21 @@ const VpsPage = (() => {
           .vps2-sites-tbl td { display:block;width:100%; }
           .vps2-sites-tbl thead { display:none; }
           .vps2-sites-tbl tr {
-            padding:10px 12px;border-bottom:1px solid rgba(255,255,255,.06);
+            padding:12px 14px;border-bottom:1px solid var(--border-subtle);
             position:relative;
           }
           .vps2-sites-tbl tr:last-child { border-bottom:0; }
           .vps2-sites-tbl td {
-            padding:2px 0;border-bottom:0;font-size:12px;
+            padding:3px 0;border-bottom:0;font-size:12px;
           }
           .vps2-sites-tbl td[data-lbl]:not([data-lbl=""])::before {
             content:attr(data-lbl) ": ";display:inline;
-            font-size:10px;font-weight:700;color:#64748b;
+            font-size:10px;font-weight:700;color:var(--text-muted);
             text-transform:uppercase;letter-spacing:.5px;margin-right:4px;
           }
-          /* Actions dropdown floats to the top-right of the stacked card */
-          .vps2-sites-tbl td:has(.vps2-site-menu) {
-            position:absolute;top:8px;right:10px;width:auto;padding:0;
+          /* Actions trigger floats to the top-right of the stacked card */
+          .vps2-sites-tbl td.vps2-sites-actions-cell {
+            position:absolute;top:10px;right:12px;width:auto;padding:0;
           }
         }
 
@@ -489,6 +522,7 @@ const VpsPage = (() => {
   function destroy() {
     _destroyed = true;
     stopPolling();
+    if (_closeSiteActionPop) { try { _closeSiteActionPop(); } catch (_) {} _closeSiteActionPop = null; }
     if (_abort) { try { _abort.abort(); } catch (_) {} _abort = null; }
     if (_healthStream) { try { _healthStream.close(); } catch (_) {} _healthStream = null; }
   }
@@ -799,7 +833,7 @@ const VpsPage = (() => {
                       const dot = window.AlpLiveDot.render({ status: d.flagged ? 'danger' : (isLive ? 'online' : 'offline'), size: 5 });
                       return `<a href="https://${esc(d.domain)}" target="_blank" rel="noopener" class="vps2-badge ${d.flagged ? 'vps2-badge--down' : (isLive ? 'vps2-badge--up' : 'vps2-badge--muted')}" style="text-decoration:none;">${dot} ${esc(d.domain)}</a>`;
                     }).join(' ')
-                  : '<span style="font-size:10px;color:#475569;font-style:italic;">none</span>';
+                  : '<span style="font-size:10px;color:var(--text-muted);font-style:italic;">none</span>';
                 return `
                   <tr>
                     <td data-lbl="Website" style="font-weight:700;">
@@ -809,19 +843,16 @@ const VpsPage = (() => {
                     <td data-lbl="Antibot">${abBadge}</td>
                     <td data-lbl="Domains">${domainChips}</td>
                     <td data-lbl="Move" style="text-align:center;">
-                      <button class="vps2-act-btn" data-move-site="${s.id}" data-site-name="${esc(s.name || s.slug)}" data-current-host="${esc(host)}" style="border-color:rgba(129,140,248,.3);color:#a5b4fc;white-space:nowrap;">↗ Move to VPS</button>
+                      <button class="vps2-act-btn" data-move-site="${s.id}" data-site-name="${esc(s.name || s.slug)}" data-current-host="${esc(host)}" style="border-color:rgba(129,140,248,.3);color:#818cf8;white-space:nowrap;">↗ Move to VPS</button>
                     </td>
-                    <td data-lbl="">
-                      <details class="vps2-site-menu">
-                        <summary class="vps2-site-menu-btn">⋯ Actions</summary>
-                        <div class="vps2-site-menu-panel">
-                          <button class="vps2-act-btn primary" data-site-action="sync-content"    data-wid="${s.id}" title="Push local xPages/${esc(s.slug)}/ to /var/www/${esc(s.slug)}">⬆ Sync content</button>
-                          <button class="vps2-act-btn"         data-site-action="tail-antibot"    data-wid="${s.id}" title="Last 100 lines of antibot kill log">📜 Kill log</button>
-                          <button class="vps2-act-btn"         data-site-action="antibot-status"  data-wid="${s.id}">ℹ Status</button>
-                          <button class="vps2-act-btn warning" data-site-action="restart-antibot" data-wid="${s.id}" data-confirm="restart antibot sidecar for ${esc(s.slug)}">↻ Restart</button>
-                          <button class="vps2-act-btn danger" data-detach-site="${s.id}" data-detach-name="${esc(s.name || s.slug)}" data-detach-host="${esc(host)}">✕ Remove from VPS</button>
-                        </div>
-                      </details>
+                    <td data-lbl="" class="vps2-sites-actions-cell">
+                      <button type="button" class="vps2-site-menu-btn"
+                        data-site-menu-btn="${s.id}"
+                        data-site-slug="${esc(s.slug || '')}"
+                        data-site-name="${esc(s.name || w?.name || s.slug || '')}"
+                        aria-haspopup="menu" aria-expanded="false">
+                        <span>⋯</span><span>Actions</span>
+                      </button>
                     </td>
                   </tr>`;
               }).join('')}
@@ -832,13 +863,142 @@ const VpsPage = (() => {
     `;
     document.body.appendChild(overlay);
 
-    const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const modalBody = overlay.querySelector('.vps2-modal-body');
+    let activePop = null;
+    let activeBtn = null;
+
+    const closePop = () => {
+      if (activePop) { activePop.remove(); activePop = null; }
+      if (activeBtn) {
+        activeBtn.classList.remove('is-open');
+        activeBtn.setAttribute('aria-expanded', 'false');
+        activeBtn = null;
+      }
+      document.removeEventListener('mousedown', onDocPointer, true);
+      window.removeEventListener('resize', closePop);
+      modalBody?.removeEventListener('scroll', closePop);
+      if (_closeSiteActionPop === closePop) _closeSiteActionPop = null;
+    };
+
+    const onDocPointer = (ev) => {
+      if (!activePop) return;
+      if (activePop.contains(ev.target)) return;
+      if (activeBtn && activeBtn.contains(ev.target)) return;
+      closePop();
+    };
+
+    const close = () => {
+      closePop();
+      overlay.remove();
+      document.removeEventListener('keydown', onKey);
+    };
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        if (activePop) {
+          e.stopPropagation();
+          closePop();
+          return;
+        }
+        close();
+      }
+    };
+
+    const openPopFor = (btn) => {
+      if (activeBtn === btn) {
+        closePop();
+        return;
+      }
+      closePop();
+
+      const wid = btn.dataset.siteMenuBtn;
+      const slug = btn.dataset.siteSlug || '';
+      const siteName = btn.dataset.siteName || slug || ('site #' + wid);
+
+      const pop = document.createElement('div');
+      pop.className = 'vps2-site-pop';
+      pop.setAttribute('role', 'menu');
+      pop.innerHTML = `
+        <button type="button" role="menuitem" class="vps2-site-pop-item vps2-site-pop-item--primary" data-site-action="sync-content" data-wid="${esc(wid)}" title="Push local xPages/${esc(slug)}/ to /var/www/${esc(slug)}">
+          <span class="vps2-site-pop-ico">⬆</span><span>Sync content</span>
+        </button>
+        <button type="button" role="menuitem" class="vps2-site-pop-item" data-site-action="tail-antibot" data-wid="${esc(wid)}" title="Last 100 lines of antibot kill log">
+          <span class="vps2-site-pop-ico">📜</span><span>Kill log</span>
+        </button>
+        <button type="button" role="menuitem" class="vps2-site-pop-item" data-site-action="antibot-status" data-wid="${esc(wid)}">
+          <span class="vps2-site-pop-ico">ℹ</span><span>Status</span>
+        </button>
+        <button type="button" role="menuitem" class="vps2-site-pop-item vps2-site-pop-item--warning" data-site-action="restart-antibot" data-wid="${esc(wid)}" data-confirm="restart antibot sidecar for ${esc(slug || siteName)}">
+          <span class="vps2-site-pop-ico">↻</span><span>Restart</span>
+        </button>
+        <div class="vps2-site-pop-sep" role="separator"></div>
+        <button type="button" role="menuitem" class="vps2-site-pop-item vps2-site-pop-item--danger" data-detach-site="${esc(wid)}" data-detach-name="${esc(siteName)}" data-detach-host="${esc(host)}">
+          <span class="vps2-site-pop-ico">✕</span><span>Remove from VPS</span>
+        </button>
+      `;
+      document.body.appendChild(pop);
+
+      const rect = btn.getBoundingClientRect();
+      const popRect = pop.getBoundingClientRect();
+      const pad = 8;
+      let left = rect.right - popRect.width;
+      left = Math.max(pad, Math.min(left, window.innerWidth - popRect.width - pad));
+
+      let top = rect.bottom + 6;
+      if (top + popRect.height > window.innerHeight - pad && rect.top - 6 - popRect.height >= pad) {
+        top = rect.top - popRect.height - 6;
+      } else if (top + popRect.height > window.innerHeight - pad) {
+        top = Math.max(pad, window.innerHeight - popRect.height - pad);
+      }
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top  = `${Math.round(top)}px`;
+
+      activePop = pop;
+      activeBtn = btn;
+      _closeSiteActionPop = closePop;
+      btn.classList.add('is-open');
+      btn.setAttribute('aria-expanded', 'true');
+
+      pop.addEventListener('click', async (ev) => {
+        const detachBtn = ev.target.closest('button[data-detach-site]');
+        if (detachBtn) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closePop();
+          _confirmDetachSite(detachBtn.dataset.detachSite, detachBtn.dataset.detachName, detachBtn.dataset.detachHost, close);
+          return;
+        }
+        const actBtn = ev.target.closest('button[data-site-action]');
+        if (!actBtn) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const action = actBtn.dataset.siteAction;
+        const targetWid = actBtn.dataset.wid;
+        const confirmMsg = actBtn.dataset.confirm;
+        const anchorBtn = btn;
+        closePop();
+
+        if (confirmMsg) {
+          const ok = await window.AlpConfirm.danger({
+            title: 'Confirm action',
+            body: 'You\'re about to ' + confirmMsg + '. Continue?',
+            confirmLabel: 'Yes, do it',
+          });
+          if (!ok) return;
+        }
+        runSiteAction(action, targetWid, anchorBtn);
+      });
+
+      document.addEventListener('mousedown', onDocPointer, true);
+      window.addEventListener('resize', closePop);
+      modalBody?.addEventListener('scroll', closePop, { passive: true });
+    };
+
     overlay.querySelector('.vps2-sites-modal-close').addEventListener('click', close);
     overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
     document.addEventListener('keydown', onKey);
 
-    // Wire up action buttons inside the modal
+    // Wire up Move + Actions trigger buttons inside the modal
     overlay.addEventListener('click', (e) => {
       const moveBtn = e.target.closest('button[data-move-site]');
       if (moveBtn) {
@@ -848,15 +1008,12 @@ const VpsPage = (() => {
         _openMoveModal(moveBtn.dataset.moveSite, moveBtn.dataset.siteName, moveBtn.dataset.currentHost);
         return;
       }
-      const detachBtn = e.target.closest('button[data-detach-site]');
-      if (detachBtn) {
+      const menuBtn = e.target.closest('button[data-site-menu-btn]');
+      if (menuBtn) {
         e.preventDefault();
         e.stopPropagation();
-        _confirmDetachSite(detachBtn.dataset.detachSite, detachBtn.dataset.detachName, detachBtn.dataset.detachHost, close);
-        return;
+        openPopFor(menuBtn);
       }
-      const btn = e.target.closest('button[data-site-action]');
-      if (btn) onActionClick(e);
     });
   }
 
