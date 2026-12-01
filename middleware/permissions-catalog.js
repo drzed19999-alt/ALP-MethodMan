@@ -78,6 +78,16 @@ const PAGE_ACTIONS = {
       { key: 'delete', label: 'Unblock an IP' },
     ],
   },
+  antibot: {
+    label: 'Anti-Bot Shield',
+    section: 'Defense',
+    actions: [
+      { key: 'create', label: 'Add Allow/Block IP or CIDR rule' },
+      { key: 'edit',   label: 'Edit Allow/Block rule'           },
+      { key: 'delete', label: 'Remove Allow/Block rule'         },
+      { key: 'reset',  label: 'Reset IP rate-limit counter'     },
+    ],
+  },
   notifications: {
     label: 'Notifications',
     section: 'System',

@@ -10,9 +10,8 @@ const ALPApp = (() => {
     'funnel': FunnelPage,
     'demo-pages': DemoPagesPage,
     'analytics': AnalyticsPage,
+    'antibot': AntiBotPage,
     'ip-blocking': IPBlockingPage,
-    'rate-limits': RateLimitsPage,
-    'firewall-rules': FirewallRulesPage,
     'notifications': NotificationsPage,
     'logs': LogsPage,
     'settings': SettingsPage,
@@ -40,6 +39,11 @@ const ALPApp = (() => {
       hash = hash.substring(0, queryIdx);
       const urlSearchParams = new URLSearchParams(queryStr);
       queryParams = Object.fromEntries(urlSearchParams.entries());
+    }
+
+    if (hash === 'rate-limits' || hash === 'firewall-rules') {
+      window.location.hash = '#/antibot?tab=rules';
+      return;
     }
 
     const isAuthenticated = window.ALPAuth.isAuthenticated();
@@ -131,9 +135,8 @@ const ALPApp = (() => {
         'analytics':       'Intel',
         'bin-lookup':      'BIN Lookup',
         'cc-checker':      'CC Checker',
+        'antibot':         'Anti-Bot',
         'ip-blocking':     'IP Shield',
-        'rate-limits':     'Rate Guard',
-        'firewall-rules':  'Firewall',
         'logs':            'Audit Trail',
         'settings':        'Config',
         'user-management': 'Team',

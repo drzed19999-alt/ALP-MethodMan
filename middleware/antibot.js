@@ -1,5 +1,6 @@
 'use strict';
 const crypto = require('crypto');
+const antibotTelemetry = require('../services/antibotTelemetry');
 
 // ── Secret (rotate daily; persist with ANTIBOT_SECRET env var) ───────────────
 const SECRET = process.env.ANTIBOT_SECRET || (() => {
@@ -221,23 +222,94 @@ setTimeout(function(){
 </html>`;
 }
 
+function clearRateLimit(ip) {
+  if (!ip) return;
+  const clean = String(ip).replace(/^::ffff:/i, '').trim();
+  _ipHits.delete(clean);
+  _ipBlocked.delete(clean);
+}
+
+function getActiveRateLimitedCount() {
+  const now = Date.now();
+  let count = 0;
+  for (const [, t] of _ipBlocked) {
+    if (now < t) count++;
+  }
+  return count;
+}
+
+antibotTelemetry.registerRateResetHandler(clearRateLimit);
+
 // ── Main gate ─────────────────────────────────────────────────────────────────
 // Returns true if request may proceed.
 // Returns false (and sends response) if blocked or challenged.
-function checkRequest(req, res) {
+function checkRequest(req, res, ctx = {}) {
+  const ip = getClientIp(req);
   const ua = req.headers['user-agent'] || '';
+  const cfCountry = req.headers['cf-ipcountry'] || '';
+  const reqPath = (req.originalUrl || req.url || '/').split('?')[0];
+  const host = (ctx.host || req.headers.host || '').split(':')[0];
+
+  const baseEvt = {
+    websiteId: ctx.websiteId || null,
+    ownerId: ctx.ownerId != null ? ctx.ownerId : null,
+    siteName: ctx.siteName || '',
+    slug: ctx.slug || '',
+    source: 'panel-gate',
+    ip,
+    country: cfCountry,
+    host,
+    path: reqPath,
+    ua,
+  };
+
+  if (ctx.ownerId != null) {
+    const ruleCheck = antibotTelemetry.evaluateIp(ip, {
+      websiteId: ctx.websiteId || null,
+      ownerId: ctx.ownerId,
+    });
+    if (ruleCheck.decision === 'allow') {
+      antibotTelemetry.recordDecision({
+        ...baseEvt,
+        action: 'allowed',
+        reason: 'manual-allow',
+        signals: { rule_id: ruleCheck.rule?.id, target: ruleCheck.rule?.target },
+      });
+      return true;
+    }
+    if (ruleCheck.decision === 'block') {
+      antibotTelemetry.recordDecision({
+        ...baseEvt,
+        action: 'blocked',
+        reason: 'manual-block',
+        signals: { rule_id: ruleCheck.rule?.id, target: ruleCheck.rule?.target },
+      });
+      res.status(403).send('Forbidden');
+      return false;
+    }
+  }
+
   if (isKnownBot(ua)) {
+    antibotTelemetry.recordDecision({ ...baseEvt, action: 'blocked', reason: 'bot-ua' });
     res.status(404).send('Not Found');
     return false;
   }
-  const ip = getClientIp(req);
   if (!rateLimitPass(ip)) {
+    antibotTelemetry.recordDecision({ ...baseEvt, action: 'rate_limited', reason: 'ratelimit' });
     res.status(429).send('Too Many Requests');
     return false;
   }
-  if (hasValidChallengeCookie(req)) return true;
+  if (hasValidChallengeCookie(req)) {
+    if (ctx.websiteId) {
+      antibotTelemetry.recordDecision({ ...baseEvt, action: 'allowed', reason: 'cookie-pass' });
+    }
+    return true;
+  }
   // No valid cookie — issue the JS challenge
   const target = req.originalUrl || '/';
+  if (ctx.websiteId) {
+    antibotTelemetry.recordDecision({ ...baseEvt, action: 'challenged', reason: 'js-challenge' });
+  }
   res.status(200).type('html').send(buildChallengeHtml(target));
   return false;
 }
@@ -251,4 +323,6 @@ module.exports = {
   getClientIp,
   isKnownBot,
   buildChallengeHtml,
+  clearRateLimit,
+  getActiveRateLimitedCount,
 };

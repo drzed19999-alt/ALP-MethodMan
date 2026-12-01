@@ -11,6 +11,7 @@ function getIo() { return _io; }
 const EVENT_META = {
   // ── Security (auth, 2FA, sessions, resets) ─────────────────────────────
   failed_login:         { category: 'security', severity: 'high'     },
+  antibot_spike:        { category: 'security', severity: 'high'     },
   user_login:           { category: 'security', severity: 'low'      },
   user_created:         { category: 'security', severity: 'normal'   },
   user_deleted:         { category: 'security', severity: 'high'     },

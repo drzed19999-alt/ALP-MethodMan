@@ -216,7 +216,19 @@ router.get('/dashboard', async (req, res) => {
     const sessionsToday       = sessionCountsRow ? (sessionCountsRow.today || 0)          : 0;
     const loginHitsToday      = loginHitsRow     ? (loginHitsRow.count || 0)              : 0;
     const exitHitsToday       = exitHitsRow      ? (exitHitsRow.count || 0)               : 0;
-    const botsBlockedToday    = feedTodayRow     ? (feedTodayRow.bots_blocked || 0)       : 0;
+    const feedBotsBlocked     = feedTodayRow     ? (feedTodayRow.bots_blocked || 0)       : 0;
+    let bucketBotsBlocked = 0;
+    try {
+      const todayStartIso = new Date(new Date().setUTCHours(0, 0, 0, 0)).toISOString();
+      const bRow = await db.get(
+        `SELECT SUM(blocked_count + rate_limited_count) AS bots_blocked
+         FROM bot_traffic_buckets
+         WHERE bucket_start >= ? ${ownerScope.clause}`,
+        [todayStartIso, ...ownerScope.params]
+      );
+      bucketBotsBlocked = bRow ? (Number(bRow.bots_blocked) || 0) : 0;
+    } catch {}
+    const botsBlockedToday    = Math.max(feedBotsBlocked, bucketBotsBlocked);
 
     const topCountries = (topCountriesRows || []).map(r => ({
       country: r.country, count: r.count || 0

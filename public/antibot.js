@@ -70,11 +70,28 @@
     } catch (_) { return true; }
   });
 
-  // Definitive-bot hard block — don't even round-trip the panel
+  // Definitive-bot hard block — report telemetry cleanly before denying
   var hardBlock = flags.some(function (r) {
     return (r[0] === 'wd' || r[0] === 'ph' || r[0] === 'nm' || r[0] === 'sl') && r[1] === true;
   });
-  if (hardBlock) return deny('Automation detected');
+  if (hardBlock) {
+    try {
+      fetch(PANEL_URL + '/api/antibot/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          host: window.location.hostname,
+          action: 'blocked',
+          reason: 'headless-flag',
+          path: window.location.pathname,
+          ua: (navigator.userAgent || '').slice(0, 200),
+          signals: { flags: flags },
+        }),
+        keepalive: true,
+      }).catch(function () {});
+    } catch (_) {}
+    return deny('Automation detected');
+  }
 
   // ── Build fingerprint ─────────────────────────────────────────────────────
   var fp = { fl: flags };

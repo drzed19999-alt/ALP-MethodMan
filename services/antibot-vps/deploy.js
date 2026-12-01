@@ -17,7 +17,7 @@ const { sftpUploadDir }  = require('../deploy/sftp');
 
 const SRC_DIR = __dirname;
 
-async function deployAntibot({ ssh, slug, docroot, port = 3001, panelUrl = '', defaultPage = '', onLog = () => {} }) {
+async function deployAntibot({ ssh, slug, docroot, port = 3001, panelUrl = '', defaultPage = '', syncSecret = '', onLog = () => {} }) {
   if (!ssh)     throw new Error('deployAntibot: ssh connection required');
   if (!slug)    throw new Error('deployAntibot: slug required');
   if (!docroot) throw new Error('deployAntibot: docroot required');
@@ -68,6 +68,7 @@ async function deployAntibot({ ssh, slug, docroot, port = 3001, panelUrl = '', d
   const secret = String(secretOut.stdout || '').trim();
 
   // 5. systemd unit
+  const resolvedSyncSecret = syncSecret || process.env.ANTIBOT_SECRET || '';
   const unit = [
     '[Unit]',
     `Description=ALP Antibot Guard (${slug})`,
@@ -79,6 +80,7 @@ async function deployAntibot({ ssh, slug, docroot, port = 3001, panelUrl = '', d
     `Environment=ALP_DOCROOT=${docroot}`,
     `Environment=ALP_PORT=${port}`,
     `Environment=ALP_SECRET=${secret}`,
+    resolvedSyncSecret ? `Environment=ALP_SYNC_SECRET=${resolvedSyncSecret}` : '',
     panelUrl ? `Environment=ALP_PANEL_URL=${panelUrl}` : '',
     defaultPage ? `Environment=ALP_DEFAULT_PAGE=${defaultPage}` : '',
     `ExecStart=/usr/bin/node ${installDir}/guard.js`,

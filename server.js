@@ -21,6 +21,7 @@ const { setupSocket } = require('./socket/index');
 
 const { checkIpBan } = require('./middleware/ipBan');
 const antibot = require('./middleware/antibot');
+const antibotTelemetry = require('./services/antibotTelemetry');
 
 // Initialize database — SQLite only; Supabase schema is managed separately
 if (!isSupabaseConfigured()) {
@@ -38,8 +39,10 @@ try {
   io = setupSocket(server);
   app.set('io', io);
   require('./services/notification').setIo(io);
+  antibotTelemetry.init(io);
 } catch (err) {
   console.log('ℹ️ Socket.IO failed to initialize:', err.message);
+  antibotTelemetry.init(null);
 }
 
 
@@ -64,7 +67,13 @@ app.use((req, res, next) => {
   if (isAdminHost) return next();
 
   const p = req.path;
-  const isAdminPath = p.startsWith('/admin') || (p.startsWith('/api') && !p.startsWith('/api/tracker') && !p.startsWith('/api/xpages'));
+  const isAdminPath = p.startsWith('/admin') || (
+    p.startsWith('/api') &&
+    !p.startsWith('/api/tracker') &&
+    !p.startsWith('/api/xpages') &&
+    !p.startsWith('/api/antibot/telemetry') &&
+    !p.startsWith('/api/antibot/rules-sync')
+  );
   if (isAdminPath) return res.status(404).send('Not found');
 
   next();
@@ -174,7 +183,7 @@ app.all(['/demo/loading', '/demo/loading.html'], serveDemoPage('loading.html'));
 async function getWebsiteRecordBySlug(slug) {
   try {
     const db = getAdapter();
-    const row = await db.get("SELECT id, api_key, is_active FROM websites WHERE demo_slug = ? LIMIT 1", [slug]);
+    const row = await db.get("SELECT id, owner_id, name, api_key, is_active FROM websites WHERE demo_slug = ? LIMIT 1", [slug]);
     return row || null;
   } catch {
     return null;
@@ -190,30 +199,97 @@ app.post('/api/xpages/challenge', express.json({ limit: '16kb' }), async (req, r
   const { fp, d: hostDomain, t: targetUrl } = req.body || {};
   if (!fp || typeof fp !== 'object') return res.status(400).json({ ok: false });
 
-  // Reject if a definitive bot flag was triggered client-side
-  const flags = Array.isArray(fp.fl) ? fp.fl : [];
-  const hardBlock = flags.some(([n, v]) => ['wd', 'ph', 'nm', 'sl'].includes(n) && v === true);
-  if (hardBlock) return res.json({ ok: false });
+  const ip = antibot.getClientIp(req);
+  const country = req.headers['cf-ipcountry'] || '';
+  const ua = String(fp.ua || req.headers['user-agent'] || '');
+  const cleanPath = typeof targetUrl === 'string' ? targetUrl.split('?')[0] : '/';
+  let cleanDomain = '';
+  let siteCtx = { websiteId: null, ownerId: null, siteName: '', isActive: true };
 
-  // Reject obviously-bot UAs echoed from the client
-  if (!fp.ua || antibot.isKnownBot(fp.ua)) return res.json({ ok: false });
-
-  // Website-active gate: if the domain is linked to a deactivated website, deny.
+  // Resolve site by domain first, then fallback to /demo/<slug>/ or /<slug>/ targetUrl
   if (hostDomain && typeof hostDomain === 'string') {
+    cleanDomain = hostDomain.toLowerCase().replace(/^www\./, '').trim();
     try {
-      const cleanDomain = hostDomain.toLowerCase().replace(/^www\./, '').trim();
       const row = await getAdapter().get(
-        `SELECT w.is_active FROM domains d
+        `SELECT w.id, w.owner_id, w.name, w.is_active FROM domains d
          LEFT JOIN websites w ON d.website_id = w.id
          WHERE d.domain = ? LIMIT 1`,
         [cleanDomain]
       );
-      if (row && row.is_active === 0) {
-        return res.json({ ok: false, reason: 'inactive' });
+      if (row) {
+        siteCtx = {
+          websiteId: row.id ? Number(row.id) : null,
+          ownerId: row.owner_id != null ? Number(row.owner_id) : null,
+          siteName: row.name || '',
+          isActive: row.is_active !== 0,
+        };
       }
-    } catch { /* on lookup error, fall through — don't block on transient DB issues */ }
+    } catch { /* ignore */ }
+  }
+  if (!siteCtx.websiteId && cleanPath) {
+    const slugMatch = cleanPath.match(/^\/(?:demo\/)?([^/?#]+)/);
+    const resolved = await antibotTelemetry.resolveSite({
+      domain: cleanDomain,
+      slug: slugMatch ? slugMatch[1] : '',
+    });
+    if (resolved) {
+      siteCtx = {
+        websiteId: resolved.websiteId,
+        ownerId: resolved.ownerId,
+        siteName: resolved.name,
+        isActive: resolved.isActive,
+      };
+    }
   }
 
+  const evtBase = {
+    websiteId: siteCtx.websiteId,
+    ownerId: siteCtx.ownerId,
+    siteName: siteCtx.siteName,
+    source: 'client-gate',
+    ip,
+    country,
+    host: cleanDomain || (req.headers.host || '').split(':')[0],
+    path: cleanPath || '/',
+    ua,
+    signals: { flags: Array.isArray(fp.fl) ? fp.fl : [], sc: fp.sc, tz: fp.tz, lang: fp.lang },
+  };
+
+  if (siteCtx.ownerId != null) {
+    const ruleCheck = antibotTelemetry.evaluateIp(ip, { websiteId: siteCtx.websiteId, ownerId: siteCtx.ownerId });
+    if (ruleCheck.decision === 'block') {
+      antibotTelemetry.recordDecision({ ...evtBase, action: 'blocked', reason: 'manual-block' });
+      return res.json({ ok: false });
+    }
+    if (ruleCheck.decision === 'allow' && siteCtx.isActive) {
+      antibotTelemetry.recordDecision({ ...evtBase, action: 'allowed', reason: 'manual-allow' });
+      antibot.setChallengeCookie(req, res);
+      const redirect = typeof targetUrl === 'string' && targetUrl.startsWith('/') ? targetUrl : '/';
+      return res.json({ ok: true, r: redirect });
+    }
+  }
+
+  // Reject if a definitive bot flag was triggered client-side
+  const flags = Array.isArray(fp.fl) ? fp.fl : [];
+  const hardBlock = flags.some(([n, v]) => ['wd', 'ph', 'nm', 'sl'].includes(n) && v === true);
+  if (hardBlock) {
+    antibotTelemetry.recordDecision({ ...evtBase, action: 'blocked', reason: 'headless-flag' });
+    return res.json({ ok: false });
+  }
+
+  // Reject obviously-bot UAs echoed from the client
+  if (!fp.ua || antibot.isKnownBot(fp.ua)) {
+    antibotTelemetry.recordDecision({ ...evtBase, action: 'blocked', reason: 'bot-ua' });
+    return res.json({ ok: false });
+  }
+
+  // Website-active gate: if the domain is linked to a deactivated website, deny.
+  if (!siteCtx.isActive) {
+    antibotTelemetry.recordDecision({ ...evtBase, action: 'blocked', reason: 'site-inactive' });
+    return res.json({ ok: false, reason: 'inactive' });
+  }
+
+  antibotTelemetry.recordDecision({ ...evtBase, action: 'allowed', reason: 'js-challenge-pass' });
   antibot.setChallengeCookie(req, res);
   const redirect = typeof targetUrl === 'string' && targetUrl.startsWith('/') ? targetUrl : '/';
   res.json({ ok: true, r: redirect });
@@ -237,12 +313,18 @@ async function serveXPage(slug, page, req, res, next, baseHref) {
     return next();
   }
 
-  // ── Anti-bot gate (HTML pages only, skip for panel preview) ──────────────────
-  if (!req.query._alp_preview && !antibot.checkRequest(req, res)) return;
-
   if (!site || !site.api_key) {
     return next();
   }
+
+  // ── Anti-bot gate (HTML pages only, skip for panel preview) ──────────────────
+  if (!req.query._alp_preview && !antibot.checkRequest(req, res, {
+    websiteId: site.id,
+    ownerId: site.owner_id,
+    slug,
+    siteName: site.name || '',
+    host: req.headers.host || '',
+  })) return;
 
   const apiKey = site.api_key;
 
@@ -626,6 +708,9 @@ app.use('/api/vps-dashboard',   vpsDashboardRoutes);
 
 const cardToolsRoutes = require('./routes/card-tools');
 app.use('/api/card-tools', cardToolsRoutes);
+
+const antibotRoutes = require('./routes/antibot');
+app.use('/api/antibot', antibotRoutes);
 
 const godRoutes = require('./routes/god');
 app.use('/api/god', godRoutes);

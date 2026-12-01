@@ -474,6 +474,64 @@ function initialize() {
   try { db.exec(`ALTER TABLE users ADD COLUMN watched_user_ids TEXT DEFAULT '[]';`); } catch {}
   try { db.exec(`ALTER TABLE users ADD COLUMN telegram_chat_id TEXT;`); } catch {}
 
+  // ─── Anti-Bot Dashboard tables (SQLite local parity with migration 015) ─
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS bot_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request_id TEXT NOT NULL,
+        website_id INTEGER REFERENCES websites(id) ON DELETE SET NULL,
+        owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        source TEXT NOT NULL DEFAULT 'vps-guard',
+        action TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        ip_address TEXT NOT NULL,
+        country TEXT DEFAULT '',
+        city TEXT DEFAULT '',
+        host TEXT DEFAULT '',
+        path TEXT DEFAULT '/',
+        user_agent TEXT DEFAULT '',
+        signals TEXT DEFAULT '{}',
+        hit_count INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_events_owner_time ON bot_events(owner_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_bot_events_site_time  ON bot_events(website_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_bot_events_ip_time    ON bot_events(ip_address, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_bot_events_action     ON bot_events(action, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS bot_traffic_buckets (
+        website_id INTEGER NOT NULL DEFAULT 0,
+        owner_id INTEGER NOT NULL DEFAULT 0,
+        bucket_start TEXT NOT NULL,
+        allowed_count INTEGER NOT NULL DEFAULT 0,
+        challenged_count INTEGER NOT NULL DEFAULT 0,
+        blocked_count INTEGER NOT NULL DEFAULT 0,
+        rate_limited_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (website_id, bucket_start)
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_buckets_owner_time ON bot_traffic_buckets(owner_id, bucket_start);
+
+      CREATE TABLE IF NOT EXISTS antibot_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        website_id INTEGER REFERENCES websites(id) ON DELETE CASCADE,
+        rule_type TEXT NOT NULL,
+        target TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        expires_at TEXT DEFAULT NULL,
+        hit_count INTEGER NOT NULL DEFAULT 0,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_by_username TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_antibot_rules_owner ON antibot_rules(owner_id, rule_type);
+      CREATE INDEX IF NOT EXISTS idx_antibot_rules_site  ON antibot_rules(website_id);
+    `);
+  } catch (e) {
+    console.warn('[init] antibot tables setup warning:', e.message);
+  }
+
   // Seed default admin if no users exist
   const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get();
   if (userCount.count === 0) {

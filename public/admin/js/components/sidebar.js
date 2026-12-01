@@ -56,9 +56,8 @@ const ALPSidebar = (() => {
     { page: 'cc-checker',      label: 'CC Checker',      icon: 'cc' },
 
     { group: 'Defense' },
+    { page: 'antibot',         label: 'Anti-Bot',        icon: 'firewall', pulse: true },
     { page: 'ip-blocking',     label: 'IP Shield',       icon: 'ipblock' },
-    { page: 'rate-limits',     label: 'Rate Guard',      icon: 'rate' },
-    { page: 'firewall-rules',  label: 'Firewall',        icon: 'firewall' },
 
     { group: 'System' },
     { page: 'logs',            label: 'Audit Trail',     icon: 'logs' },

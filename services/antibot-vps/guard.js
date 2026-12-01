@@ -24,19 +24,22 @@
 'use strict';
 
 const http     = require('http');
+const https    = require('https');
 const fs       = require('fs');
 const path     = require('path');
 const crypto   = require('crypto');
 const url      = require('url');
 const zlib     = require('zlib');
+const net      = require('net');
 
 // ─── Config ───────────────────────────────────────────────────────────────────
-const SLUG       = process.env.ALP_SLUG        || 'site';
-const DOCROOT    = process.env.ALP_DOCROOT     || `/var/www/${SLUG}`;
-const PORT       = parseInt(process.env.ALP_PORT || '3001', 10);
-const SECRET     = process.env.ALP_SECRET      || crypto.randomBytes(32).toString('hex');
-const PANEL_URL  = process.env.ALP_PANEL_URL   || '';
-const LOG_KILLS  = process.env.ALP_LOG_KILLS !== '0';
+const SLUG        = process.env.ALP_SLUG        || 'site';
+const DOCROOT     = process.env.ALP_DOCROOT     || `/var/www/${SLUG}`;
+const PORT        = parseInt(process.env.ALP_PORT || '3001', 10);
+const SECRET      = process.env.ALP_SECRET      || crypto.randomBytes(32).toString('hex');
+const SYNC_SECRET = process.env.ALP_SYNC_SECRET || '';
+const PANEL_URL   = process.env.ALP_PANEL_URL   || '';
+const LOG_KILLS   = process.env.ALP_LOG_KILLS !== '0';
 // Admin-configurable default landing page (filename only, e.g. 'login.html').
 // When set, this is served first when a visitor hits the root '/'.
 const DEFAULT_PAGE = (() => {
@@ -405,30 +408,99 @@ function proxyToPanel(req, res) {
   req.pipe(proxy, { end: true });
 }
 
-// ─── Optional telemetry to panel ─────────────────────────────────────────────
-function reportKill(reason, req) {
+// ─── Optional telemetry & remote allow/block sync ───────────────────────────
+let _syncedAllow = []; // [{ version, mask, netVal }]
+let _syncedBlock = []; // [{ version, mask, netVal }]
+const _appliedResets = new Map(); // ip -> ts (dedup within 60s)
+
+const _telemetryCounts = { allowed: 0, challenged: 0 };
+const _telemetryEvents = [];
+
+function _normSyncIp(raw) {
+  let s = String(raw || '').trim();
+  if (s.toLowerCase().startsWith('::ffff:') && net.isIP(s.slice(7)) === 4) s = s.slice(7);
+  return net.isIP(s) ? s.toLowerCase() : '';
+}
+
+function _v4BigInt(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0n;
+  for (const p of parts) {
+    const x = parseInt(p, 10);
+    if (isNaN(x) || x < 0 || x > 255) return null;
+    n = (n << 8n) | BigInt(x);
+  }
+  return n;
+}
+
+function _v6BigInt(ip) {
+  const sides = ip.split('::');
+  if (sides.length > 2) return null;
+  const pSide = (s) => s ? s.split(':').map(h => BigInt(parseInt(h || '0', 16))) : [];
+  let hextets;
+  try {
+    if (sides.length === 2) {
+      const l = pSide(sides[0]);
+      const r = pSide(sides[1]);
+      const miss = 8 - (l.length + r.length);
+      if (miss < 1) return null;
+      hextets = [...l, ...Array(miss).fill(0n), ...r];
+    } else {
+      hextets = pSide(ip);
+      if (hextets.length !== 8) return null;
+    }
+  } catch { return null; }
+  let acc = 0n;
+  for (const h of hextets) acc = (acc << 16n) | h;
+  return acc;
+}
+
+function _parseSyncRule(target) {
+  if (!target) return null;
+  const [rawIp, rawPrefix] = String(target).trim().split('/');
+  const ip = _normSyncIp(rawIp);
+  if (!ip) return null;
+  const version = net.isIP(ip);
+  const width = version === 4 ? 32 : 128;
+  const prefix = rawPrefix !== undefined ? parseInt(rawPrefix, 10) : width;
+  if (isNaN(prefix) || prefix < 0 || prefix > width) return null;
+  const val = version === 4 ? _v4BigInt(ip) : _v6BigInt(ip);
+  if (val === null) return null;
+  const allOnes = (1n << BigInt(width)) - 1n;
+  const mask = prefix === 0 ? 0n : ((allOnes << BigInt(width - prefix)) & allOnes);
+  return { version, mask, netVal: val & mask };
+}
+
+function _ipMatchesList(rawIp, list) {
+  if (!list || list.length === 0) return false;
+  const ip = _normSyncIp(rawIp);
+  if (!ip) return false;
+  const version = net.isIP(ip);
+  const val = version === 4 ? _v4BigInt(ip) : _v6BigInt(ip);
+  if (val === null) return false;
+  for (const r of list) {
+    if (r.version === version && (val & r.mask) === r.netVal) return true;
+  }
+  return false;
+}
+
+function _postTelemetryPayload(payloadObj) {
   if (!PANEL_URL) return Promise.resolve();
   return new Promise(resolve => {
     try {
-      const body = JSON.stringify({
-        slug: SLUG,
-        reason,
-        ip: getClientIp(req),
-        ua: (req.headers['user-agent'] || '').slice(0, 200),
-        path: req.url,
-        host: req.headers.host,
-        ts: Date.now(),
-      });
-      const u = new URL(PANEL_URL + '/api/antibot/telemetry');
+      const body = JSON.stringify(payloadObj);
+      const u = new URL(PANEL_URL.replace(/\/$/, '') + '/api/antibot/telemetry');
+      const isHttps = u.protocol === 'https:';
       const opts = {
         method: 'POST',
         hostname: u.hostname,
-        port: u.port || (u.protocol === 'https:' ? 443 : 80),
+        port: u.port || (isHttps ? 443 : 80),
         path: u.pathname,
         headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-        timeout: 2000,
+        timeout: 2500,
       };
-      const client = u.protocol === 'https:' ? require('https') : http;
+      const client = isHttps ? https : http;
       const rq = client.request(opts, r => { r.on('data', () => {}); r.on('end', resolve); });
       rq.on('error', resolve);
       rq.on('timeout', () => { rq.destroy(); resolve(); });
@@ -436,6 +508,112 @@ function reportKill(reason, req) {
       rq.end();
     } catch { resolve(); }
   });
+}
+
+function reportKill(reason, req) {
+  return _postTelemetryPayload({
+    slug: SLUG,
+    reason,
+    action: reason === 'ratelimit' ? 'rate_limited' : 'cloaked',
+    ip: getClientIp(req),
+    country: (req.headers['cf-ipcountry'] || '').toUpperCase(),
+    ua: (req.headers['user-agent'] || '').slice(0, 200),
+    path: req.url,
+    host: req.headers.host,
+    ts: Date.now(),
+  });
+}
+
+function queueTelemetryEvent(action, reason, req) {
+  if (!PANEL_URL) return;
+  if (action === 'allowed') _telemetryCounts.allowed++;
+  else if (action === 'challenged') _telemetryCounts.challenged++;
+
+  if (action === 'challenged' || reason === 'manual-allow') {
+    if (_telemetryEvents.length < 40) {
+      _telemetryEvents.push({
+        action,
+        reason,
+        ip: getClientIp(req),
+        country: (req.headers['cf-ipcountry'] || '').toUpperCase(),
+        ua: (req.headers['user-agent'] || '').slice(0, 200),
+        path: req.url,
+        host: req.headers.host,
+        ts: Date.now(),
+      });
+    }
+  }
+}
+
+function flushTelemetryBatch() {
+  if (!PANEL_URL) return;
+  if (_telemetryCounts.allowed === 0 && _telemetryCounts.challenged === 0 && _telemetryEvents.length === 0) return;
+
+  const counts = { allowed: _telemetryCounts.allowed, challenged: _telemetryCounts.challenged };
+  _telemetryCounts.allowed = 0;
+  _telemetryCounts.challenged = 0;
+
+  const events = _telemetryEvents.splice(0, _telemetryEvents.length);
+  _postTelemetryPayload({
+    slug: SLUG,
+    source: 'vps-guard',
+    counts,
+    events,
+    ts: Date.now(),
+  }).catch(() => {});
+}
+
+function syncRulesFromPanel() {
+  if (!PANEL_URL) return;
+  try {
+    const base = PANEL_URL.replace(/\/$/, '');
+    const sig = SYNC_SECRET
+      ? crypto.createHmac('sha256', SYNC_SECRET).update(SLUG).digest('hex')
+      : '';
+    const u = new URL(`${base}/api/antibot/rules-sync?slug=${encodeURIComponent(SLUG)}&sig=${encodeURIComponent(sig)}`);
+    const isHttps = u.protocol === 'https:';
+    const client = isHttps ? https : http;
+    const rq = client.request({
+      method: 'GET',
+      hostname: u.hostname,
+      port: u.port || (isHttps ? 443 : 80),
+      path: u.pathname + u.search,
+      timeout: 3000,
+    }, (res) => {
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => {
+        if (res.statusCode !== 200) return;
+        try {
+          const parsed = JSON.parse(data);
+          if (!parsed || !parsed.ok) return;
+          if (Array.isArray(parsed.allow)) {
+            _syncedAllow = parsed.allow.map(_parseSyncRule).filter(Boolean);
+          }
+          if (Array.isArray(parsed.block)) {
+            _syncedBlock = parsed.block.map(_parseSyncRule).filter(Boolean);
+          }
+          if (Array.isArray(parsed.resetIps)) {
+            const now = Date.now();
+            for (const rawIp of parsed.resetIps) {
+              const clean = _normSyncIp(rawIp);
+              if (!clean) continue;
+              _hits.delete(clean);
+              _blocked.delete(clean);
+              _honeypotHit.delete(clean);
+              _appliedResets.set(clean, now);
+            }
+            for (const [k, t] of _appliedResets) {
+              if (now - t > 120_000) _appliedResets.delete(k);
+            }
+          }
+        } catch {}
+      });
+    });
+    rq.on('error', () => {});
+    rq.on('timeout', () => rq.destroy());
+    rq.end();
+  } catch {}
 }
 
 // ─── Main handler ─────────────────────────────────────────────────────────────
@@ -456,6 +634,20 @@ function handle(req, res) {
   // sessions would ever appear in the panel.
   if (p.startsWith('/api/') || p.startsWith('/socket.io/')) {
     return proxyToPanel(req, res);
+  }
+
+  // Synced Manual Allowlist bypasses checks 0..4 (before cf-bypass/honeypot/rate/UA/DC)
+  const isManualAllow = _ipMatchesList(ip, _syncedAllow);
+  if (isManualAllow) {
+    queueTelemetryEvent('allowed', 'manual-allow', req);
+    const fp = safeJoin(DOCROOT, p);
+    if (!fp) return serveNotFound(res);
+    return serveFile(fp, req, res);
+  }
+
+  // Synced Manual Blocklist immediately cloaks
+  if (_ipMatchesList(ip, _syncedBlock)) {
+    return serveCloak(req, res, 'manual-block');
   }
 
   // 0. Block non-Cloudflare traffic — if cf-ray is missing, the request
@@ -488,6 +680,10 @@ function handle(req, res) {
   // 5. Valid challenge cookie? → pass through
   const cookie = getCookie(req, '_abg');
   if (cookie && checkToken(cookie, ip)) {
+    const ext = path.extname(p).toLowerCase();
+    if (!ext || ext === '.html' || ext === '.htm') {
+      queueTelemetryEvent('allowed', 'cookie-pass', req);
+    }
     const fp = safeJoin(DOCROOT, p);
     if (!fp) return serveNotFound(res);
     return serveFile(fp, req, res);
@@ -495,6 +691,7 @@ function handle(req, res) {
 
   // 6. First-time visitor from a residential IP — issue challenge
   //    (returns page with JS that sets cookie and reloads)
+  queueTelemetryEvent('challenged', 'js-challenge', req);
   serveChallenge(req, res, p + (url.parse(req.url).search || ''));
 }
 
@@ -504,6 +701,11 @@ const server = http.createServer(handle);
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[antibot] listening on 127.0.0.1:${PORT} slug=${SLUG} docroot=${DOCROOT}`);
   console.log(`[antibot] panel=${PANEL_URL || '(no telemetry)'}`);
+  if (PANEL_URL) {
+    setTimeout(syncRulesFromPanel, 2000);
+    setInterval(syncRulesFromPanel, 30_000).unref();
+    setInterval(flushTelemetryBatch, 5000).unref();
+  }
 });
 
 // Reload data on SIGHUP

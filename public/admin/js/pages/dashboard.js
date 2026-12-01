@@ -318,7 +318,7 @@ const DashboardPage = (() => {
       { label: 'Flagged Domains', value: s.flaggedDomains || 0, color: '#ef4444', link: '#/domains' },
       { label: 'Domains Down',    value: s.downDomains    || 0, color: '#f59e0b', link: '#/domains' },
       { label: 'Sites Offline',   value: s.offlineWebsites|| 0, color: '#94a3b8', link: '#/demo-pages' },
-      { label: 'Bots Blocked',    value: s.botsBlockedToday|| 0, color: '#8b5cf6', link: '#/firewall-rules' },
+      { label: 'Bots Blocked',    value: s.botsBlockedToday|| 0, color: '#8b5cf6', link: '#/antibot' },
     ];
     const total = items.reduce((n, i) => n + (i.value || 0), 0);
     if (badge) { badge.textContent = String(total); badge.classList.toggle('badge-danger', total > 0); }

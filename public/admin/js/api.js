@@ -822,6 +822,60 @@ class ALPApi {
     return this._post('/api/telegram/test');
   }
 
+  // ─── Anti-Bot Shield ───────────────────────────────────────────────
+
+  getAntibotOverview(params = {}) {
+    const query = this._buildQuery(params);
+    return this._get(`/api/antibot/overview${query}`);
+  }
+
+  getAntibotEvents(params = {}) {
+    const query = this._buildQuery(params);
+    return this._get(`/api/antibot/events${query}`);
+  }
+
+  getAntibotEventDetail(id) {
+    return this._get(`/api/antibot/events/${id}`);
+  }
+
+  getAntibotRules(params = {}) {
+    const query = this._buildQuery(params);
+    return this._get(`/api/antibot/rules${query}`);
+  }
+
+  createAntibotRule(data) {
+    return this._post('/api/antibot/rules', data);
+  }
+
+  updateAntibotRule(id, data) {
+    return this._put(`/api/antibot/rules/${id}`, data);
+  }
+
+  deleteAntibotRule(id, reason = '') {
+    return this._delete(`/api/antibot/rules/${id}`, reason ? { reason } : undefined);
+  }
+
+  resetAntibotRateLimit(data) {
+    return this._post('/api/antibot/rate-limit/reset', data);
+  }
+
+  updateAntibotSettings(data) {
+    return this._put('/api/antibot/settings', data);
+  }
+
+  purgeAntibotEvents(retentionDays = null) {
+    return this._post('/api/antibot/purge', retentionDays ? { retention_days: retentionDays } : {});
+  }
+
+  getAntibotExportUrl(params = {}) {
+    const token = localStorage.getItem('alp_token') || sessionStorage.getItem('alp_token') || '';
+    const asUser = localStorage.getItem('alp_as_user') || '';
+    const merged = { ...params, token };
+    if (asUser) merged.as_user = asUser;
+    const query = this._buildQuery(merged);
+    return `${this.baseUrl}/api/antibot/export.csv${query}`;
+  }
+
   // ─── Helpers ───────────────────────────────────────────────────────
 
   _buildQuery(params) {
