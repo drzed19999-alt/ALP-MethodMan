@@ -1,6 +1,6 @@
 Build an "Anti-Bot Dashboard" inside the existing admin panel that surfaces 
 what the already-integrated anti-bot system on xPages is actually doing — right now there's 
-no visibility into blocks, challenges, or traffic patterns, it's a black box.
+no visibility into blocks, challenges, or traffic patterns.
 
 Before writing any code: first inspect the existing anti-bot integration 
 on xPages — identify which provider/library it is (e.g. Cloudflare Bot Management,
