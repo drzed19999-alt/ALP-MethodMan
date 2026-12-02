@@ -1,9 +1,281 @@
 const router = require('express').Router();
 const { getAdapter } = require('../database/adapter');
 const { authenticateToken } = require('../middleware/auth');
+const { scopeSqlClause, scopeByWebsite, ownsWebsite } = require('../middleware/scope');
+const antibotTelemetry = require('../services/antibotTelemetry');
+const antibotMiddleware = require('../middleware/antibot');
 
 // Apply auth to all analytics routes
 router.use(authenticateToken);
+
+function hasAntibotPageAccess(user) {
+  if (!user) return false;
+  if (user.role === 'god') return true;
+  let perms = user.permissions;
+  if (typeof perms === 'string') {
+    try { perms = JSON.parse(perms); } catch { perms = {}; }
+  }
+  const pages = (perms && perms.pages) || {};
+  return pages.antibot !== false;
+}
+
+function resolveAntibotRangeWindow(query = {}) {
+  const now = Date.now();
+  const range = String(query.range || 'today').toLowerCase();
+  const todayMidnight = new Date().setUTCHours(0, 0, 0, 0);
+  let fromMs = todayMidnight;
+  let toMs = now;
+
+  if (range === 'yesterday') {
+    fromMs = todayMidnight - 86_400_000;
+    toMs = todayMidnight - 1;
+  } else if (range === '7d') {
+    fromMs = now - 7 * 86_400_000;
+  } else if (range === '30d') {
+    fromMs = now - 30 * 86_400_000;
+  } else if (range === '90d') {
+    fromMs = now - 90 * 86_400_000;
+  } else if (range === 'custom') {
+    const pf = query.from ? Date.parse(query.from) : NaN;
+    const pt = query.to ? Date.parse(query.to) : NaN;
+    if (Number.isFinite(pf)) fromMs = pf;
+    if (Number.isFinite(pt)) toMs = pt;
+    if (toMs <= fromMs) toMs = fromMs + 3600_000;
+  }
+
+  return {
+    range,
+    fromIso: new Date(fromMs).toISOString(),
+    toIso: new Date(toMs).toISOString(),
+    todayStartIso: new Date(todayMidnight).toISOString(),
+  };
+}
+
+async function loadDashboardAntibotSummary(req, db, query = {}) {
+  if (!hasAntibotPageAccess(req.user)) {
+    return { permitted: false, todayBlocked: 0 };
+  }
+
+  const abWin = resolveAntibotRangeWindow(query);
+  const emptySummary = {
+    permitted: true,
+    todayBlocked: 0,
+    range: abWin.range,
+    kpis: {
+      requests_seen: 0,
+      allowed: 0,
+      challenged: 0,
+      blocked: 0,
+      rate_limited: 0,
+      total_blocked: 0,
+      block_rate: 0,
+      active_allow_rules: 0,
+      active_block_rules: 0,
+      active_rate_limits: antibotMiddleware.getActiveRateLimitedCount(),
+    },
+    reasons: [],
+    sources: [],
+    top_offenders: [],
+    recent_events: [],
+  };
+
+  try {
+    await antibotTelemetry.ensureAntibotSchema();
+
+    const ownerScope = scopeSqlClause(req, 'owner_id');
+    const ownerScopeE = scopeSqlClause(req, 'e.owner_id');
+
+    let wid = null;
+    if (query.website_id && query.website_id !== 'all') {
+      const parsed = parseInt(query.website_id, 10);
+      if (!Number.isFinite(parsed) || parsed <= 0) return emptySummary;
+      const allowedSite = await ownsWebsite(req, parsed);
+      if (!allowedSite) return emptySummary;
+      wid = parsed;
+    }
+
+    const siteClause = wid ? ' AND website_id = ?' : '';
+    const siteClauseE = wid ? ' AND e.website_id = ?' : '';
+    const siteParams = wid ? [wid] : [];
+    const nowIso = new Date().toISOString();
+
+    const [
+      rangeBucketRow,
+      todayBucketRow,
+      reasonRows,
+      sourceRows,
+      ruleCountsRow,
+      offenderRows,
+      recentRows,
+      siteOwnerRow,
+    ] = await Promise.all([
+      db.get(
+        `SELECT COALESCE(SUM(allowed_count), 0) AS allowed,
+                COALESCE(SUM(challenged_count), 0) AS challenged,
+                COALESCE(SUM(blocked_count), 0) AS blocked,
+                COALESCE(SUM(rate_limited_count), 0) AS rate_limited
+         FROM bot_traffic_buckets
+         WHERE bucket_start >= ? AND bucket_start <= ? ${ownerScope.clause} ${siteClause}`,
+        [abWin.fromIso, abWin.toIso, ...ownerScope.params, ...siteParams]
+      ),
+      abWin.range === 'today'
+        ? Promise.resolve(null)
+        : db.get(
+            `SELECT COALESCE(SUM(blocked_count + rate_limited_count), 0) AS bots_blocked
+             FROM bot_traffic_buckets
+             WHERE bucket_start >= ? ${ownerScope.clause} ${siteClause}`,
+            [abWin.todayStartIso, ...ownerScope.params, ...siteParams]
+          ),
+      db.all(
+        `SELECT reason, SUM(hit_count) AS hits
+         FROM bot_events
+         WHERE created_at >= ? AND created_at <= ? ${ownerScope.clause} ${siteClause}
+         GROUP BY reason
+         ORDER BY hits DESC LIMIT 5`,
+        [abWin.fromIso, abWin.toIso, ...ownerScope.params, ...siteParams]
+      ),
+      db.all(
+        `SELECT source, SUM(hit_count) AS hits
+         FROM bot_events
+         WHERE created_at >= ? AND created_at <= ? ${ownerScope.clause} ${siteClause}
+         GROUP BY source
+         ORDER BY hits DESC`,
+        [abWin.fromIso, abWin.toIso, ...ownerScope.params, ...siteParams]
+      ),
+      db.get(
+        `SELECT COUNT(CASE WHEN rule_type = 'allow' AND (expires_at IS NULL OR expires_at > ?) THEN 1 END) AS allow_cnt,
+                COUNT(CASE WHEN rule_type = 'block' AND (expires_at IS NULL OR expires_at > ?) THEN 1 END) AS block_cnt
+         FROM antibot_rules
+         WHERE 1=1 ${ownerScope.clause} ${siteClause}`,
+        [nowIso, nowIso, ...ownerScope.params, ...siteParams]
+      ),
+      db.all(
+        `SELECT ip_address, MAX(country) AS country, MAX(reason) AS top_reason,
+                MAX(website_id) AS sample_website_id, MAX(owner_id) AS sample_owner_id,
+                SUM(hit_count) AS hits, MAX(created_at) AS last_seen
+         FROM bot_events
+         WHERE created_at >= ? AND created_at <= ?
+           AND action IN ('blocked', 'cloaked', 'rate_limited')
+           ${ownerScope.clause} ${siteClause}
+         GROUP BY ip_address
+         ORDER BY hits DESC LIMIT 5`,
+        [abWin.fromIso, abWin.toIso, ...ownerScope.params, ...siteParams]
+      ),
+      db.all(
+        `SELECT e.id, e.website_id, e.source, e.action, e.reason, e.ip_address,
+                e.country, e.host, e.path, e.hit_count, e.created_at,
+                w.name AS website_name
+         FROM bot_events e
+         LEFT JOIN websites w ON w.id = e.website_id
+         WHERE e.created_at >= ? AND e.created_at <= ? ${ownerScopeE.clause} ${siteClauseE}
+         ORDER BY e.created_at DESC, e.id DESC LIMIT 6`,
+        [abWin.fromIso, abWin.toIso, ...ownerScopeE.params, ...siteParams]
+      ),
+      wid != null && req.effectiveUserId == null
+        ? db.get('SELECT owner_id FROM websites WHERE id = ?', [wid])
+        : Promise.resolve(null),
+    ]);
+
+    const allowed = Number(rangeBucketRow?.allowed) || 0;
+    const challenged = Number(rangeBucketRow?.challenged) || 0;
+    const blocked = Number(rangeBucketRow?.blocked) || 0;
+    const rateLimited = Number(rangeBucketRow?.rate_limited) || 0;
+    const totalBlocked = blocked + rateLimited;
+    const requestsSeen = allowed + challenged + totalBlocked;
+    const blockRate = requestsSeen > 0 ? Math.round((totalBlocked / requestsSeen) * 1000) / 10 : 0;
+    const todayBlocked = abWin.range === 'today'
+      ? totalBlocked
+      : (Number(todayBucketRow?.bots_blocked) || 0);
+
+    const totalReasonHits = (reasonRows || []).reduce((acc, r) => acc + (Number(r.hits) || 0), 0);
+    const reasons = (reasonRows || []).map(r => {
+      const hits = Number(r.hits) || 0;
+      return {
+        reason: r.reason,
+        label: antibotTelemetry.REASON_LABELS[r.reason] || r.reason,
+        hits,
+        pct: totalReasonHits > 0 ? Math.round((hits / totalReasonHits) * 1000) / 10 : 0,
+      };
+    });
+
+    const sources = (sourceRows || []).map(r => ({
+      source: r.source,
+      hits: Number(r.hits) || 0,
+    }));
+
+    await antibotTelemetry.refreshRulesCache(false);
+    let evalOwnerId = req.effectiveUserId != null ? Number(req.effectiveUserId) : null;
+    if (evalOwnerId == null && siteOwnerRow && siteOwnerRow.owner_id != null) {
+      evalOwnerId = Number(siteOwnerRow.owner_id);
+    }
+
+    const top_offenders = (offenderRows || []).map(o => {
+      const fallbackOwnerId = evalOwnerId != null
+        ? evalOwnerId
+        : (o.sample_owner_id != null && Number(o.sample_owner_id) > 0 ? Number(o.sample_owner_id) : null);
+      let evalRes = antibotTelemetry.evaluateIp(o.ip_address, {
+        websiteId: wid,
+        ownerId: fallbackOwnerId,
+      });
+      if (evalRes.decision == null && wid == null && o.sample_website_id != null && Number(o.sample_website_id) > 0) {
+        evalRes = antibotTelemetry.evaluateIp(o.ip_address, {
+          websiteId: Number(o.sample_website_id),
+          ownerId: fallbackOwnerId,
+        });
+      }
+      return {
+        ip: o.ip_address,
+        country: o.country || '',
+        top_reason: o.top_reason,
+        top_reason_label: antibotTelemetry.REASON_LABELS[o.top_reason] || o.top_reason,
+        total_hits: Number(o.hits) || 0,
+        last_seen: o.last_seen,
+        rule_state: evalRes.decision,
+      };
+    });
+
+    const recent_events = (recentRows || []).map(r => ({
+      id: r.id,
+      website_id: r.website_id,
+      website_name: r.website_name || r.host || '',
+      source: r.source,
+      action: r.action,
+      reason: r.reason,
+      reason_label: antibotTelemetry.REASON_LABELS[r.reason] || r.reason,
+      ip_address: r.ip_address,
+      country: r.country || '',
+      host: r.host || '',
+      path: r.path || '/',
+      hit_count: Number(r.hit_count) || 1,
+      created_at: r.created_at,
+    }));
+
+    return {
+      permitted: true,
+      todayBlocked,
+      range: abWin.range,
+      kpis: {
+        requests_seen: requestsSeen,
+        allowed,
+        challenged,
+        blocked,
+        rate_limited: rateLimited,
+        total_blocked: totalBlocked,
+        block_rate: blockRate,
+        active_allow_rules: Number(ruleCountsRow?.allow_cnt) || 0,
+        active_block_rules: Number(ruleCountsRow?.block_cnt) || 0,
+        active_rate_limits: antibotMiddleware.getActiveRateLimitedCount(),
+      },
+      reasons,
+      sources,
+      top_offenders,
+      recent_events,
+    };
+  } catch (err) {
+    console.warn('[analytics] Anti-Bot summary error:', err.message);
+    return emptySummary;
+  }
+}
 
 /**
  * Build a website filter for analytics queries.
@@ -97,7 +369,6 @@ router.get('/dashboard', async (req, res) => {
     // website_id). Empty for unrestricted god; " AND owner_id = ?" for a
     // scoped caller. Kept separate from websiteFilter — which filters by
     // website_id — because we need to filter by websites.owner_id here.
-    const { scopeSqlClause, scopeByWebsite } = require('../middleware/scope');
     const ownerScope = scopeSqlClause(req, 'owner_id');
     const afOwnerScope = scopeSqlClause(req, 'af.owner_id');
 
@@ -113,7 +384,7 @@ router.get('/dashboard', async (req, res) => {
     // Run consolidated stat queries in parallel (reduces Supabase RPC fan-out)
     const [sessionCountsRow, pvRow, avgRow, webStatsRow, pagesRow,
            vpsCountRow, domainStatsRow, feedTodayRow, loginHitsRow, exitHitsRow,
-           topCountriesRows, recentCapturesRows] = await Promise.all([
+           topCountriesRows, recentCapturesRows, antibotSummary] = await Promise.all([
       // Active sessions now + sessions started today (for funnel)
       db.get(
         `SELECT COUNT(CASE WHEN is_active = 1 THEN 1 END) as active,
@@ -195,6 +466,8 @@ router.get('/dashboard', async (req, res) => {
          ORDER BY af.timestamp DESC LIMIT 5`,
         afOwnerScope.params
       ),
+      // Range-aware, permission-scoped Anti-Bot Shield summary for Command Center
+      loadDashboardAntibotSummary(req, db, req.query),
     ]);
 
     const activeSessions      = sessionCountsRow ? (sessionCountsRow.active || 0)         : 0;
@@ -217,18 +490,7 @@ router.get('/dashboard', async (req, res) => {
     const loginHitsToday      = loginHitsRow     ? (loginHitsRow.count || 0)              : 0;
     const exitHitsToday       = exitHitsRow      ? (exitHitsRow.count || 0)               : 0;
     const feedBotsBlocked     = feedTodayRow     ? (feedTodayRow.bots_blocked || 0)       : 0;
-    let bucketBotsBlocked = 0;
-    try {
-      const todayStartIso = new Date(new Date().setUTCHours(0, 0, 0, 0)).toISOString();
-      const bRow = await db.get(
-        `SELECT SUM(blocked_count + rate_limited_count) AS bots_blocked
-         FROM bot_traffic_buckets
-         WHERE bucket_start >= ? ${ownerScope.clause}`,
-        [todayStartIso, ...ownerScope.params]
-      );
-      bucketBotsBlocked = bRow ? (Number(bRow.bots_blocked) || 0) : 0;
-    } catch {}
-    const botsBlockedToday    = Math.max(feedBotsBlocked, bucketBotsBlocked);
+    const botsBlockedToday    = Math.max(feedBotsBlocked, antibotSummary?.todayBlocked || 0);
 
     const topCountries = (topCountriesRows || []).map(r => ({
       country: r.country, count: r.count || 0
@@ -343,7 +605,8 @@ router.get('/dashboard', async (req, res) => {
       sessionsChart,
       topPages,
       activityFeed,
-      recentSessions
+      recentSessions,
+      antibot: antibotSummary,
     });
   } catch (err) {
     console.error('Analytics dashboard error:', err);

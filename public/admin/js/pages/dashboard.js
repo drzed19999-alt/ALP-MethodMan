@@ -5,9 +5,11 @@
 const DashboardPage = (() => {
   let refreshTimer = null;
   let vpsTimer = null;
+  let abPulseRefreshTimer = null;
   let currentRange = 'today';
   let socketHandlers = [];
   let lastSessionsChartData = [];
+  let lastAntibotCounts = { seen: 0, blocked: 0, challenged: 0, allowed: 0 };
   let themeChangeHandler = null;
 
   const COUNTRY_FLAG = (cc) => {
@@ -153,6 +155,63 @@ const DashboardPage = (() => {
           </div>
         </div>
 
+        <!-- Anti-Bot Shield Overview -->
+        <section class="antibot-section cc-slide-up" id="cc-antibot-section" style="display:none;">
+          <div class="cc-ab-hdr">
+            <div class="cc-ab-hdr-left">
+              <span class="cc-ab-title">🛡️ Anti-Bot Shield</span>
+              <span class="badge" id="cc-ab-range-lbl">Today</span>
+              <div class="cc-ab-sources" id="cc-ab-sources"></div>
+            </div>
+            <div class="cc-ab-hdr-right">
+              <a href="#/antibot" class="cc-ab-rl-pill" id="cc-ab-rl-pill" style="display:none;">0 rate-limited</a>
+              <a href="#/antibot?tab=rules" class="cc-ab-rules-pill" id="cc-ab-rules-link">0 allow · 0 block</a>
+              <a href="#/antibot" class="view-all">Full Shield →</a>
+            </div>
+          </div>
+
+          <div class="cc-ab-kpis">
+            ${antibotKpiTile('cc-ab-seen', '#60a5fa', 'Requests Seen')}
+            ${antibotKpiTile('cc-ab-blocked', '#ef4444', 'Cloaked / Blocked')}
+            ${antibotKpiTile('cc-ab-challenged', '#f59e0b', 'JS Challenged')}
+            ${antibotKpiTile('cc-ab-allowed', '#10b981', 'Allowed Passes')}
+            ${antibotKpiTile('cc-ab-rate', '#8b5cf6', 'Block Rate', '0%')}
+          </div>
+
+          <div class="cc-ab-grid">
+            <div class="cc-ab-panel">
+              <div class="cc-ab-panel-hdr">
+                <h4>Recent Mitigations</h4>
+                <a href="#/antibot" class="cc-ab-sub-link">Inspect log →</a>
+              </div>
+              <div class="cc-ab-recent-list" id="cc-ab-recent-list">
+                <div class="empty-state">No bot mitigations recorded in this range</div>
+              </div>
+            </div>
+
+            <div class="cc-ab-panel">
+              <div class="cc-ab-panel-hdr">
+                <h4>Top Signals &amp; Threat IPs</h4>
+                <a href="#/antibot?tab=rules" class="cc-ab-sub-link">Manage rules →</a>
+              </div>
+              <div class="cc-ab-intel-split">
+                <div class="cc-ab-subblock">
+                  <div class="cc-ab-sub-title">Triggered Rules</div>
+                  <div class="cc-ab-reasons-list" id="cc-ab-reasons-list">
+                    <div class="empty-state cc-ab-empty-sm">No triggers yet</div>
+                  </div>
+                </div>
+                <div class="cc-ab-subblock">
+                  <div class="cc-ab-sub-title">Top Offending IPs</div>
+                  <div class="cc-ab-offenders-list" id="cc-ab-offenders-list">
+                    <div class="empty-state cc-ab-empty-sm">No offending IPs yet</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- Charts -->
         <div class="charts-row cc-slide-up">
           <div class="chart-card large">
@@ -221,6 +280,14 @@ const DashboardPage = (() => {
         <div class="infra-tile-label">${label}</div>
       </div>`;
   }
+  function antibotKpiTile(id, color, label, initial = '0') {
+    return `
+      <div class="infra-tile cc-ab-kpi">
+        <div class="infra-dot" style="background:${color}"></div>
+        <div class="infra-tile-value" id="${id}">${initial}</div>
+        <div class="infra-tile-label">${label}</div>
+      </div>`;
+  }
   function iconUsers()  { return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>`; }
   function iconEye(c)   { return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`; }
   function iconClock()  { return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`; }
@@ -234,6 +301,7 @@ const DashboardPage = (() => {
       updateStats(data);
       renderAlerts(data);
       renderFunnel(data.funnel || {});
+      renderAntibotSection(data.antibot);
       renderCountries(data.topCountries || []);
       renderCaptures(data.recentCaptures || []);
       renderOpsToday(data);
@@ -318,13 +386,13 @@ const DashboardPage = (() => {
       { label: 'Flagged Domains', value: s.flaggedDomains || 0, color: '#ef4444', link: '#/domains' },
       { label: 'Domains Down',    value: s.downDomains    || 0, color: '#f59e0b', link: '#/domains' },
       { label: 'Sites Offline',   value: s.offlineWebsites|| 0, color: '#94a3b8', link: '#/demo-pages' },
-      { label: 'Bots Blocked',    value: s.botsBlockedToday|| 0, color: '#8b5cf6', link: '#/antibot' },
+      { label: 'Bots Blocked',    value: s.botsBlockedToday|| 0, color: '#8b5cf6', link: '#/antibot', valueId: 'alert-bots-blocked-value' },
     ];
     const total = items.reduce((n, i) => n + (i.value || 0), 0);
     if (badge) { badge.textContent = String(total); badge.classList.toggle('badge-danger', total > 0); }
     grid.innerHTML = items.map((i, idx) => `
       <a href="${i.link}" class="alert-tile ${i.value > 0 ? 'alert-active' : ''}" style="--tile-color:${i.color};animation-delay:${idx * 60}ms">
-        <div class="alert-value" data-target="${i.value}">${i.value}</div>
+        <div class="alert-value" ${i.valueId ? `id="${i.valueId}"` : ''} data-target="${i.value}">${i.value}</div>
         <div class="alert-label">${i.label}</div>
       </a>`).join('');
     // Animate each value
@@ -410,6 +478,156 @@ const DashboardPage = (() => {
     }).join('');
   }
 
+  // --- Anti-Bot Shield ---
+  const AB_ACTION_META = {
+    cloaked:      { label: 'Cloaked',      cls: 'cc-ab-badge--danger',  icon: '🕶️' },
+    blocked:      { label: 'Blocked',      cls: 'cc-ab-badge--danger',  icon: '⛔' },
+    rate_limited: { label: 'Rate Limited', cls: 'cc-ab-badge--amber',   icon: '⏱️' },
+    challenged:   { label: 'Challenged',   cls: 'cc-ab-badge--info',    icon: '🔍' },
+    allowed:      { label: 'Allowed',      cls: 'cc-ab-badge--success', icon: '✅' },
+  };
+  const AB_SOURCE_LABELS = {
+    'vps-guard':   'VPS Sidecar',
+    'client-gate': 'JS Fingerprint',
+    'panel-gate':  'Panel Gate',
+  };
+  const AB_RANGE_LABELS = {
+    today: 'Today',
+    yesterday: 'Yesterday',
+    '7d': 'Last 7 Days',
+    '30d': 'Last 30 Days',
+    '90d': 'Last 90 Days',
+  };
+
+  function renderAntibotEventRow(ev, isNew = false) {
+    const am = AB_ACTION_META[ev.action] || AB_ACTION_META.blocked;
+    const targetHref = ev.id
+      ? `#/antibot?event=${encodeURIComponent(String(ev.id))}`
+      : `#/antibot?q=${encodeURIComponent(ev.ip_address || '')}`;
+    const siteLabel = ev.website_name || ev.host || 'Unknown site';
+    const hits = Number(ev.hit_count) || 1;
+    return `
+      <a href="${targetHref}" class="cc-ab-event-row ${isNew ? 'cc-ab-event-new' : ''}">
+        <span class="cc-ab-badge ${am.cls}">${am.icon} ${am.label}</span>
+        <div class="cc-ab-event-main">
+          <div class="cc-ab-event-top">
+            <span class="cc-ab-ip">${COUNTRY_FLAG(ev.country)} ${escapeHtml(ev.ip_address || '—')}</span>
+            <span class="cc-ab-site">${escapeHtml(siteLabel)}</span>
+            ${ev.path ? `<span class="cc-ab-path" title="${escapeHtml(ev.path)}">${escapeHtml(ev.path)}</span>` : ''}
+          </div>
+          <div class="cc-ab-event-meta">
+            <span class="cc-ab-reason-chip">${escapeHtml(ev.reason_label || ev.reason || 'bot-rule')}</span>
+            <span>${escapeHtml(AB_SOURCE_LABELS[ev.source] || ev.source || 'guard')}</span>
+          </div>
+        </div>
+        <div class="cc-ab-event-right">
+          ${hits > 1 ? `<span class="cc-ab-hits">${hits.toLocaleString()}×</span>` : ''}
+          <span class="cc-ab-time">${timeAgo(ev.created_at)}</span>
+        </div>
+      </a>`;
+  }
+
+  function renderAntibotSection(ab) {
+    const section = document.getElementById('cc-antibot-section');
+    if (!section) return;
+    if (!ab || ab.permitted === false) {
+      section.style.display = 'none';
+      return;
+    }
+    section.style.display = '';
+
+    const k = ab.kpis || {};
+    lastAntibotCounts = {
+      seen: Number(k.requests_seen) || 0,
+      blocked: Number(k.total_blocked) || 0,
+      challenged: Number(k.challenged) || 0,
+      allowed: Number(k.allowed) || 0,
+    };
+
+    const rangeEl = document.getElementById('cc-ab-range-lbl');
+    if (rangeEl) rangeEl.textContent = AB_RANGE_LABELS[ab.range] || 'Today';
+
+    const srcEl = document.getElementById('cc-ab-sources');
+    if (srcEl) {
+      const srcs = ab.sources || [];
+      srcEl.innerHTML = srcs.length
+        ? srcs.map(s => `<span class="cc-ab-src-pill">${escapeHtml(AB_SOURCE_LABELS[s.source] || s.source)}: <strong>${Number(s.hits || 0).toLocaleString()}</strong></span>`).join('')
+        : '<span class="cc-ab-src-pill cc-ab-src-pill--muted">All 3 gates listening</span>';
+    }
+
+    const rulesEl = document.getElementById('cc-ab-rules-link');
+    if (rulesEl) {
+      rulesEl.textContent = `${Number(k.active_allow_rules || 0).toLocaleString()} allow · ${Number(k.active_block_rules || 0).toLocaleString()} block`;
+    }
+
+    const rlEl = document.getElementById('cc-ab-rl-pill');
+    if (rlEl) {
+      const rlCnt = Number(k.active_rate_limits) || 0;
+      if (rlCnt > 0) {
+        rlEl.style.display = '';
+        rlEl.textContent = `⏱️ ${rlCnt} rate-limited`;
+      } else {
+        rlEl.style.display = 'none';
+      }
+    }
+
+    animateCounter(document.getElementById('cc-ab-seen'),       lastAntibotCounts.seen);
+    animateCounter(document.getElementById('cc-ab-blocked'),    lastAntibotCounts.blocked);
+    animateCounter(document.getElementById('cc-ab-challenged'), lastAntibotCounts.challenged);
+    animateCounter(document.getElementById('cc-ab-allowed'),    lastAntibotCounts.allowed);
+    const rateEl = document.getElementById('cc-ab-rate');
+    if (rateEl) {
+      rateEl.textContent = `${k.block_rate ?? 0}%`;
+    }
+
+    const recentEl = document.getElementById('cc-ab-recent-list');
+    if (recentEl) {
+      const recents = ab.recent_events || [];
+      recentEl.innerHTML = recents.length
+        ? recents.map(ev => renderAntibotEventRow(ev, false)).join('')
+        : '<div class="empty-state">No bot mitigations recorded in this range</div>';
+    }
+
+    const reasonsEl = document.getElementById('cc-ab-reasons-list');
+    if (reasonsEl) {
+      const reasons = ab.reasons || [];
+      reasonsEl.innerHTML = reasons.length
+        ? reasons.map(r => `
+            <a href="#/antibot?reason=${encodeURIComponent(r.reason)}" class="cc-ab-reason-row" title="Filter Anti-Bot log by ${escapeHtml(r.label)}">
+              <div class="cc-ab-reason-top">
+                <span class="cc-ab-reason-name">${escapeHtml(r.label)}</span>
+                <span class="cc-ab-reason-stat">${Number(r.hits || 0).toLocaleString()} · ${r.pct ?? 0}%</span>
+              </div>
+              <div class="cc-ab-reason-track">
+                <div class="cc-ab-reason-fill" style="width:${Math.min(100, Math.max(4, Number(r.pct) || 0))}%"></div>
+              </div>
+            </a>`).join('')
+        : '<div class="empty-state cc-ab-empty-sm">No triggered reasons in this range</div>';
+    }
+
+    const offEl = document.getElementById('cc-ab-offenders-list');
+    if (offEl) {
+      const offs = ab.top_offenders || [];
+      offEl.innerHTML = offs.length
+        ? offs.map(o => {
+            const stateBadge = o.rule_state === 'allow'
+              ? '<span class="cc-ab-badge cc-ab-badge--success">Allowlisted</span>'
+              : o.rule_state === 'block'
+              ? '<span class="cc-ab-badge cc-ab-badge--danger">Blocked Rule</span>'
+              : '';
+            return `
+              <a href="#/antibot?q=${encodeURIComponent(o.ip)}" class="cc-ab-off-row">
+                <div class="cc-ab-off-left">
+                  <div class="cc-ab-ip">${COUNTRY_FLAG(o.country)} ${escapeHtml(o.ip)} ${stateBadge}</div>
+                  <div class="cc-ab-off-sub">${escapeHtml(o.top_reason_label || o.top_reason || '')} · ${timeAgo(o.last_seen)}</div>
+                </div>
+                <span class="cc-ab-hits">${Number(o.total_hits || 0).toLocaleString()}×</span>
+              </a>`;
+          }).join('')
+        : '<div class="empty-state cc-ab-empty-sm">No offending IPs in this range</div>';
+    }
+  }
+
   // --- Ops today ---
   function renderOpsToday(data) {
     const stack = document.getElementById('ops-stack');
@@ -417,19 +635,22 @@ const DashboardPage = (() => {
     if (!stack) return;
     const s = data.stats || {};
     const rows = [
-      { label: 'Deploys',       n: s.deploysToday   || 0, icon: '🚀', color: '#3b82f6' },
-      { label: 'Captures',      n: s.capturesToday  || 0, icon: '📝', color: '#10b981' },
-      { label: 'Bots Blocked',  n: s.botsBlockedToday || 0, icon: '🛡️', color: '#8b5cf6' },
-      { label: 'Page Views',    n: s.pageViewsToday || 0, icon: '👁', color: '#D4AF37' },
+      { label: 'Deploys',       n: s.deploysToday     || 0, icon: '🚀', color: '#3b82f6' },
+      { label: 'Captures',      n: s.capturesToday    || 0, icon: '📝', color: '#10b981' },
+      { label: 'Bots Blocked',  n: s.botsBlockedToday || 0, icon: '🛡️', color: '#8b5cf6', link: '#/antibot', countId: 'ops-bots-blocked-count' },
+      { label: 'Page Views',    n: s.pageViewsToday   || 0, icon: '👁', color: '#D4AF37' },
     ];
     const total = rows.reduce((n, r) => n + (r.n || 0), 0);
     if (badge) badge.textContent = String(total);
-    stack.innerHTML = rows.map((r, i) => `
-      <div class="ops-row-item" style="animation-delay:${i * 60}ms">
+    stack.innerHTML = rows.map((r, i) => {
+      const inner = `
         <div class="ops-emoji" style="background:${r.color}22;color:${r.color}">${r.icon}</div>
         <div class="ops-label">${r.label}</div>
-        <div class="ops-count" data-n="${r.n}">0</div>
-      </div>`).join('');
+        <div class="ops-count" ${r.countId ? `id="${r.countId}"` : ''} data-n="${r.n}">0</div>`;
+      return r.link
+        ? `<a href="${r.link}" class="ops-row-item ops-row-link" style="animation-delay:${i * 60}ms">${inner}</a>`
+        : `<div class="ops-row-item" style="animation-delay:${i * 60}ms">${inner}</div>`;
+    }).join('');
     stack.querySelectorAll('.ops-count').forEach(el => { animateCounter(el, parseInt(el.dataset.n || '0', 10)); });
   }
 
@@ -605,6 +826,86 @@ const DashboardPage = (() => {
         }, 250);
       }
     });
+
+    on('admin:antibot:pulse', (p) => {
+      if (!p) return;
+      const asUser = localStorage.getItem('alp_as_user');
+      if (asUser && p.ownerId && Number(p.ownerId) !== Number(asUser)) return;
+
+      const sec = document.getElementById('cc-antibot-section');
+      if (!sec || sec.style.display === 'none') return;
+
+      const cnt = Math.max(1, Number(p.count) || 1);
+      lastAntibotCounts.seen += cnt;
+      if (p.action === 'allowed') {
+        lastAntibotCounts.allowed += cnt;
+      } else if (p.action === 'challenged') {
+        lastAntibotCounts.challenged += cnt;
+      } else {
+        lastAntibotCounts.blocked += cnt;
+        const alertEl = document.getElementById('alert-bots-blocked-value');
+        if (alertEl) {
+          const cur = parseInt(String(alertEl.textContent).replace(/[^0-9]/g, ''), 10) || 0;
+          alertEl.textContent = (cur + cnt).toLocaleString();
+          alertEl.closest('.alert-tile')?.classList.add('alert-active');
+        }
+        const opsEl = document.getElementById('ops-bots-blocked-count');
+        if (opsEl) {
+          const cur = parseInt(String(opsEl.textContent).replace(/[^0-9]/g, ''), 10) || 0;
+          opsEl.textContent = (cur + cnt).toLocaleString();
+        }
+      }
+
+      const setNum = (id, n) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = Number(n || 0).toLocaleString();
+      };
+      setNum('cc-ab-seen', lastAntibotCounts.seen);
+      setNum('cc-ab-blocked', lastAntibotCounts.blocked);
+      setNum('cc-ab-challenged', lastAntibotCounts.challenged);
+      setNum('cc-ab-allowed', lastAntibotCounts.allowed);
+      const rateEl = document.getElementById('cc-ab-rate');
+      if (rateEl) {
+        const rate = lastAntibotCounts.seen > 0
+          ? Math.round((lastAntibotCounts.blocked / lastAntibotCounts.seen) * 1000) / 10
+          : 0;
+        rateEl.textContent = `${rate}%`;
+      }
+
+      if (p.action !== 'allowed') {
+        const recentEl = document.getElementById('cc-ab-recent-list');
+        if (recentEl) {
+          const empty = recentEl.querySelector('.empty-state');
+          if (empty) recentEl.innerHTML = '';
+          const wrap = document.createElement('div');
+          wrap.innerHTML = renderAntibotEventRow({
+            id: null,
+            action: p.action || 'blocked',
+            reason: p.reason || 'bot-rule',
+            reason_label: p.reason || 'Triggered Rule',
+            ip_address: p.ip || '',
+            country: p.country || '',
+            hit_count: cnt,
+            created_at: new Date(p.ts || Date.now()).toISOString(),
+            source: 'live',
+          }, true);
+          const row = wrap.firstElementChild;
+          if (row) {
+            recentEl.insertBefore(row, recentEl.firstChild);
+            while (recentEl.querySelectorAll('.cc-ab-event-row').length > 6) {
+              recentEl.removeChild(recentEl.lastElementChild);
+            }
+          }
+        }
+      }
+
+      if (!abPulseRefreshTimer) {
+        abPulseRefreshTimer = setTimeout(() => {
+          abPulseRefreshTimer = null;
+          loadDashboard();
+        }, 3500);
+      }
+    });
   }
   function unbindSockets() {
     if (!window.ALPSocket || !window.ALPSocket.off) return;
@@ -633,6 +934,7 @@ const DashboardPage = (() => {
   function cleanup() {
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
     if (vpsTimer)     { clearInterval(vpsTimer);     vpsTimer     = null; }
+    if (abPulseRefreshTimer) { clearTimeout(abPulseRefreshTimer); abPulseRefreshTimer = null; }
     if (themeChangeHandler) { window.removeEventListener('alp:theme-change', themeChangeHandler); themeChangeHandler = null; }
     if (window.dashboardSessionsChart) { window.dashboardSessionsChart.destroy(); window.dashboardSessionsChart = null; }
     unbindSockets();
@@ -826,6 +1128,71 @@ const DashboardPage = (() => {
       .dashboard-page .session-info-meta { font-size:11px; color:var(--text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .dashboard-page .dim { color:var(--text-muted); font-weight:500; }
       .dashboard-page .live-dot { width:6px; height:6px; border-radius:50%; background:#10b981; box-shadow:0 0 8px #10b981; animation: dotPulse 1.5s ease-in-out infinite; display:inline-block; flex-shrink:0; }
+      .dashboard-page .ops-row-link { text-decoration:none; color:inherit; cursor:pointer; }
+      .dashboard-page .ops-row-link:hover { border-color:rgba(139,92,246,.45); }
+
+      /* Anti-Bot Shield section */
+      .dashboard-page .antibot-section { margin-bottom:18px; background:var(--bg-secondary); border:1px solid var(--border-primary); border-radius:10px; padding:14px; box-shadow:var(--shadow-card); transition:border-color .2s; }
+      .dashboard-page .antibot-section:hover { border-color:var(--border-hover); }
+      .dashboard-page .cc-ab-hdr { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--border-subtle); }
+      .dashboard-page .cc-ab-hdr-left { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+      .dashboard-page .cc-ab-title { font-size:12px; font-weight:700; color:var(--accent-primary); text-transform:uppercase; letter-spacing:.06em; }
+      .dashboard-page .cc-ab-sources { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+      .dashboard-page .cc-ab-src-pill { font-size:11px; color:var(--text-secondary); background:var(--bg-tertiary); border:1px solid var(--border-subtle); padding:2px 8px; border-radius:999px; }
+      .dashboard-page .cc-ab-src-pill--muted { color:var(--text-muted); }
+      .dashboard-page .cc-ab-hdr-right { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+      .dashboard-page .cc-ab-rules-pill,
+      .dashboard-page .cc-ab-rl-pill { font-size:11px; font-weight:600; text-decoration:none; padding:3px 9px; border-radius:6px; border:1px solid var(--border-primary); background:var(--bg-tertiary); color:var(--text-primary); transition:all .2s; }
+      .dashboard-page .cc-ab-rules-pill:hover { border-color:var(--accent-primary); color:var(--accent-primary); }
+      .dashboard-page .cc-ab-rl-pill { background:rgba(245,158,11,.12); border-color:rgba(245,158,11,.35); color:#fbbf24; }
+      .dashboard-page .cc-ab-kpis { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:10px; margin-bottom:12px; }
+      .dashboard-page .cc-ab-kpi .infra-tile-value { font-size:20px; }
+      .dashboard-page .cc-ab-grid { display:grid; grid-template-columns:minmax(0, 1.15fr) minmax(0, 1fr); gap:12px; }
+      .dashboard-page .cc-ab-panel { min-width:0; background:var(--bg-tertiary); border:1px solid var(--border-subtle); border-radius:8px; padding:12px; display:flex; flex-direction:column; }
+      .dashboard-page .cc-ab-panel-hdr { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
+      .dashboard-page .cc-ab-panel-hdr h4 { margin:0; font-size:12px; font-weight:700; color:var(--text-primary); letter-spacing:.02em; }
+      .dashboard-page .cc-ab-sub-link { font-size:11px; font-weight:600; color:var(--accent-primary); text-decoration:none; }
+      .dashboard-page .cc-ab-sub-link:hover { color:var(--accent-primary-hover); }
+      .dashboard-page .cc-ab-recent-list { display:flex; flex-direction:column; gap:6px; max-height:270px; overflow-y:auto; }
+      .dashboard-page .cc-ab-event-row { display:flex; align-items:center; gap:9px; padding:8px 9px; background:var(--bg-secondary); border:1px solid var(--border-subtle); border-radius:7px; text-decoration:none; color:inherit; transition:all .2s; min-width:0; }
+      .dashboard-page .cc-ab-event-row:hover { border-color:var(--border-hover); transform:translateX(2px); }
+      .dashboard-page .cc-ab-event-new { animation: newItemFlash 2.2s ease-out both; }
+      .dashboard-page .cc-ab-event-main { flex:1; min-width:0; }
+      .dashboard-page .cc-ab-event-top { display:flex; align-items:center; gap:6px; font-size:12px; flex-wrap:wrap; }
+      .dashboard-page .cc-ab-ip { font-family:var(--font-mono, monospace); font-size:11.5px; font-weight:700; color:var(--text-primary); display:inline-flex; align-items:center; gap:5px; }
+      .dashboard-page .cc-ab-site { font-size:11px; font-weight:600; color:var(--text-secondary); }
+      .dashboard-page .cc-ab-path { font-size:10.5px; color:var(--text-muted); max-width:170px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .dashboard-page .cc-ab-event-meta { display:flex; align-items:center; gap:6px; margin-top:3px; font-size:10.5px; color:var(--text-muted); flex-wrap:wrap; }
+      .dashboard-page .cc-ab-reason-chip { background:rgba(148,163,184,.12); color:var(--text-secondary); padding:1px 6px; border-radius:4px; font-weight:600; }
+      .dashboard-page .cc-ab-event-right { display:flex; flex-direction:column; align-items:flex-end; gap:2px; flex-shrink:0; }
+      .dashboard-page .cc-ab-hits { font-family:var(--font-mono, monospace); font-size:11px; font-weight:700; color:var(--text-primary); }
+      .dashboard-page .cc-ab-time { font-size:10.5px; color:var(--text-muted); }
+      .dashboard-page .cc-ab-badge { display:inline-flex; align-items:center; gap:4px; font-size:10px; font-weight:700; padding:2px 7px; border-radius:999px; border:1px solid transparent; flex-shrink:0; white-space:nowrap; }
+      .dashboard-page .cc-ab-badge--danger  { background:rgba(239,68,68,.12); color:#f87171; border-color:rgba(239,68,68,.3); }
+      .dashboard-page .cc-ab-badge--amber   { background:rgba(245,158,11,.12); color:#fbbf24; border-color:rgba(245,158,11,.3); }
+      .dashboard-page .cc-ab-badge--info    { background:rgba(59,130,246,.12); color:#60a5fa; border-color:rgba(59,130,246,.3); }
+      .dashboard-page .cc-ab-badge--success { background:rgba(16,185,129,.12); color:#34d399; border-color:rgba(16,185,129,.3); }
+      [data-theme='light'] .dashboard-page .cc-ab-badge--danger  { background:#FEE2E2; color:#B91C1C; border-color:#FCA5A5; }
+      [data-theme='light'] .dashboard-page .cc-ab-badge--amber   { background:#FEF3C7; color:#B45309; border-color:#FCD34D; }
+      [data-theme='light'] .dashboard-page .cc-ab-badge--info    { background:#DBEAFE; color:#1D4ED8; border-color:#93C5FD; }
+      [data-theme='light'] .dashboard-page .cc-ab-badge--success { background:#D1FAE5; color:#047857; border-color:#6EE7B7; }
+      [data-theme='light'] .dashboard-page .cc-ab-rl-pill { background:#FEF3C7; color:#B45309; border-color:#FCD34D; }
+      .dashboard-page .cc-ab-intel-split { display:flex; flex-direction:column; gap:12px; }
+      .dashboard-page .cc-ab-sub-title { font-size:10.5px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:.05em; margin-bottom:6px; }
+      .dashboard-page .cc-ab-reasons-list { display:flex; flex-direction:column; gap:6px; }
+      .dashboard-page .cc-ab-reason-row { display:block; text-decoration:none; color:inherit; padding:4px 6px; border-radius:6px; transition:background .15s; }
+      .dashboard-page .cc-ab-reason-row:hover { background:var(--accent-primary-muted); }
+      .dashboard-page .cc-ab-reason-top { display:flex; align-items:center; justify-content:space-between; font-size:11.5px; margin-bottom:4px; gap:8px; }
+      .dashboard-page .cc-ab-reason-name { font-weight:600; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .dashboard-page .cc-ab-reason-stat { font-size:11px; color:var(--text-muted); flex-shrink:0; font-variant-numeric:tabular-nums; }
+      .dashboard-page .cc-ab-reason-track { height:5px; border-radius:999px; background:var(--bg-secondary); overflow:hidden; }
+      .dashboard-page .cc-ab-reason-fill { height:100%; border-radius:999px; background:linear-gradient(90deg, #8b5cf6, #ef4444); }
+      .dashboard-page .cc-ab-offenders-list { display:flex; flex-direction:column; gap:6px; }
+      .dashboard-page .cc-ab-off-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; background:var(--bg-secondary); border:1px solid var(--border-subtle); border-radius:6px; text-decoration:none; color:inherit; transition:border-color .15s; }
+      .dashboard-page .cc-ab-off-row:hover { border-color:var(--border-hover); }
+      .dashboard-page .cc-ab-off-left { min-width:0; }
+      .dashboard-page .cc-ab-off-sub { font-size:10.5px; color:var(--text-muted); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .dashboard-page .cc-ab-empty-sm { padding:16px 8px; }
 
       /* Responsive */
       @media (max-width: 1200px) {
@@ -835,8 +1202,10 @@ const DashboardPage = (() => {
         .dashboard-page .stats-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
         .dashboard-page .ops-row,
         .dashboard-page .charts-row,
-        .dashboard-page .bottom-row { grid-template-columns:1fr; }
+        .dashboard-page .bottom-row,
+        .dashboard-page .cc-ab-grid { grid-template-columns:1fr; }
         .dashboard-page .infra-grid { grid-template-columns:repeat(4, minmax(0, 1fr)); }
+        .dashboard-page .cc-ab-kpis { grid-template-columns:repeat(3, minmax(0, 1fr)); }
         .dashboard-page .alerts-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
       }
       @media (max-width: 768px) {
@@ -846,6 +1215,7 @@ const DashboardPage = (() => {
         .dashboard-page .range-select { flex:1; min-width:140px; }
         .dashboard-page .stats-grid { gap:10px; }
         .dashboard-page .infra-grid { gap:8px; }
+        .dashboard-page .cc-ab-kpis { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
         .dashboard-page .infra-tile { padding:10px 6px 8px; }
         .dashboard-page .infra-tile-value { font-size:18px; }
         .dashboard-page .infra-tile-label { font-size:9px; }
@@ -860,6 +1230,8 @@ const DashboardPage = (() => {
         .dashboard-page .stat-icon { width:30px; height:30px; }
         .dashboard-page .stat-value { font-size:18px; }
         .dashboard-page .infra-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+        .dashboard-page .cc-ab-kpis { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+        .dashboard-page .cc-ab-event-row { flex-wrap:wrap; }
         .dashboard-page .alerts-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
         .dashboard-page .funnel-row { grid-template-columns:72px minmax(0, 1fr) 40px; gap:6px; }
         .dashboard-page .funnel-label { font-size:10px; }
@@ -877,6 +1249,7 @@ const DashboardPage = (() => {
         .dashboard-page .geo-row,
         .dashboard-page .capture-row,
         .dashboard-page .ops-row-item,
+        .dashboard-page .cc-ab-event-new,
         .dashboard-page .recent-session-item { animation:none !important; }
         .dashboard-page .funnel-fill,
         .dashboard-page .geo-bar { transition:none !important; }
@@ -888,5 +1261,5 @@ const DashboardPage = (() => {
     </style>`;
   }
 
-  return { render, init, cleanup };
+  return { render, init, cleanup, destroy: cleanup };
 })();

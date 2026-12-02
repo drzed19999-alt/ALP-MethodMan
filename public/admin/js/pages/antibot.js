@@ -510,12 +510,39 @@ const AntiBotPage = (() => {
   async function init(queryParams = {}) {
     _destroyed = false;
     _activeTab = queryParams.tab === 'rules' ? 'rules' : 'overview';
+    _fAction = 'all';
+    _fReason = queryParams.reason ? String(queryParams.reason).trim() : 'all';
+    _fSource = 'all';
+    _fCountry = 'all';
+    _fQuery = queryParams.q ? String(queryParams.q).trim() : '';
+    _page = 1;
+    if (['1h', '24h', '7d', '30d'].includes(queryParams.range)) {
+      _range = queryParams.range;
+    }
 
     wireStaticEvents();
+    const rSel = document.getElementById('ab-f-reason');
+    if (rSel) {
+      if (_fReason !== 'all' && !Array.from(rSel.options).some(o => o.value === _fReason)) {
+        const opt = document.createElement('option');
+        opt.value = _fReason;
+        opt.textContent = _fReason;
+        rSel.appendChild(opt);
+      }
+      rSel.value = _fReason;
+    }
+    const qEl = document.getElementById('ab-f-query');
+    if (qEl) qEl.value = _fQuery;
+    document.querySelectorAll('.ab-range-btn').forEach(b => b.classList.toggle('active', b.dataset.range === _range));
+
     switchTab(_activeTab, /* skipLoad */ true);
 
     await loadWebsites();
     await loadActiveTab();
+
+    if (queryParams.event && _activeTab === 'overview') {
+      openEventDrawer(queryParams.event);
+    }
 
     // Live Socket.IO counter/refresh hook
     if (window.ALPSocket) {
