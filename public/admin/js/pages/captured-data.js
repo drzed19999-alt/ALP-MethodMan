@@ -237,9 +237,9 @@ const CapturedDataPage = (() => {
           const pagePath = page.split('?')[0];
           const hasCCKeys = lowerKeys.some(k => ['card_number', 'ccnumb', 'card', 'cc_number', 'cardnumber', 'cvv', 'cccvv', 'cvc', 'security_code'].includes(k));
           const isAuthCode = /(?:^|[/_-])(2fa|two[_-]?factor|authenticator|totp)(?:[._/-]|$)/.test(pagePath)
-            || lowerKeys.some(k => ['auth_code','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa','approvals_code'].includes(k));
+            || lowerKeys.some(k => ['auth_code','authcodeinput','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa','approvals_code'].includes(k));
           const isEmailCode = !isAuthCode && (
-            /(?:^|[/_-])(email[_-]?verify|email[_-]?code|email[_-]?otp|mail[_-]?code)(?:[._/-]|$)/.test(pagePath)
+            /(?:^|[/_-])(email[_-]?verify|email[_-]?code|email[_-]?otp|mail[_-]?code|enter[_-]?code)(?:[._/-]|$)/.test(pagePath)
             || lowerKeys.some(k => ['email_code','emailcode','email_otp','emailotp','email_verification_code','mail_code'].includes(k))
           );
           if (/(?:^|\/)cc(?:[._/-]|$)/.test(pagePath) || hasCCKeys) {

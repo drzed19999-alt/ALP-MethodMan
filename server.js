@@ -183,7 +183,7 @@ app.all(['/demo/loading', '/demo/loading.html'], serveDemoPage('loading.html'));
 async function getWebsiteRecordBySlug(slug) {
   try {
     const db = getAdapter();
-    const row = await db.get("SELECT id, owner_id, name, api_key, is_active FROM websites WHERE demo_slug = ? LIMIT 1", [slug]);
+    const row = await db.get("SELECT id, owner_id, name, api_key, demo_slug, is_active FROM websites WHERE demo_slug = ? LIMIT 1", [slug]);
     return row || null;
   } catch {
     return null;
@@ -426,6 +426,28 @@ async function serveXPage(slug, page, req, res, next, baseHref) {
         }
       } catch (slotErr) {
         if (!slotErr.message?.includes('no such table')) console.warn('[page-slots]', slotErr.message);
+      }
+
+      // ── Session-scoped page customizations (pre-injected for zero-FOUC on panel-hosted pages)
+      if (!req.query._alp_preview && site && site.id) {
+        try {
+          const cookieHeader = req.headers?.cookie || '';
+          const safeKey = String(apiKey || '').replace(/[^a-zA-Z0-9_-]/g, '');
+          const sidMatch = (safeKey && cookieHeader.match(new RegExp('(?:^|;\\s*)alp_sid_' + safeKey + '=([^;]+)')))
+            || cookieHeader.match(/(?:^|;\s*)alp_sid=([^;]+)/);
+          const sidCookie = sidMatch ? decodeURIComponent(sidMatch[1]) : null;
+          if (sidCookie) {
+            const sessionCustomizations = require('./services/sessionCustomizations');
+            const directives = await sessionCustomizations.getDirectivesForSession(sidCookie, site);
+            if (directives && directives.length > 0) {
+              const payload = JSON.stringify({ sessionId: sidCookie, directives }).replace(/<\//g, '<\\/');
+              const customSnippet = `<script type="application/json" id="alp-session-customizations">${payload}</script>\n<script>(function(){if(typeof window.__alpApplyCustomizations==='function'){window.__alpApplyCustomizations();}})();</script>`;
+              html = html.includes('</body>') ? html.replace('</body>', customSnippet + '\n</body>') : html + '\n' + customSnippet;
+            }
+          }
+        } catch (custErr) {
+          console.warn('[session-customizations] inject warning:', custErr.message);
+        }
       }
 
       res.send(html);

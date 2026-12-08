@@ -1,10 +1,44 @@
 const router = require('express').Router();
+const multer = require('multer');
 const { getAdapter } = require('../database/adapter');
 const { authenticateToken, requireRole, requirePage, requireAction } = require('../middleware/auth');
 const { scopeByWebsite } = require('../middleware/scope');
 const redirectService = require('../services/redirect');
 const { writeAudit } = require('../services/audit');
 const { _deletedSessionIds } = require('../socket/tracker');
+const sessionCustomizations = require('../services/sessionCustomizations');
+const notificationService = require('../services/notification');
+
+const logoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 }
+});
+
+/**
+ * Load a session with its website metadata and verify multi-tenant ownership scope.
+ */
+async function _loadScopedSessionWebsite(req, sessionId) {
+  const db = getAdapter();
+  const row = await db.get(
+    `SELECT s.id, s.website_id, s.ip_address, s.current_page,
+            w.name AS website_name, w.demo_slug AS website_slug, w.owner_id AS website_owner_id
+       FROM sessions s
+       LEFT JOIN websites w ON s.website_id = w.id
+      WHERE s.id = ?`,
+    [sessionId]
+  );
+  if (!row) return null;
+  if (!(await _sessionInScope(req, row))) return null;
+  return {
+    session: row,
+    website: {
+      id: row.website_id,
+      name: row.website_name,
+      demo_slug: row.website_slug,
+      owner_id: row.website_owner_id
+    }
+  };
+}
 
 // Deny access to a session whose website isn't owned by the effective caller.
 // God unrestricted (unless impersonating via ?as_user).
@@ -119,6 +153,7 @@ router.post('/clear', requireRole('super_admin'), requireAction('sessions', 'cle
       // Unrestricted god — bulk wipe.
       if (db.type === 'supabase') {
         const sb = db.raw;
+        try { await sb.from('session_customizations').delete().neq('id', ''); } catch {}
         const [r1, r2, r3] = await Promise.all([
           sb.from('page_views').delete().gte('id', 0),
           sb.from('redirect_commands').delete().gte('id', 0),
@@ -128,6 +163,7 @@ router.post('/clear', requireRole('super_admin'), requireAction('sessions', 'cle
         if (r2.error) throw new Error(r2.error.message);
         if (r3.error) throw new Error(r3.error.message);
       } else {
+        try { await db.run('DELETE FROM session_customizations'); } catch {}
         await db.run('DELETE FROM page_views');
         await db.run('DELETE FROM redirect_commands');
         await db.run('DELETE FROM sessions');
@@ -135,6 +171,7 @@ router.post('/clear', requireRole('super_admin'), requireAction('sessions', 'cle
     } else {
       // Scoped: delete only rows tied to websites this user owns.
       const sub = `IN (SELECT id FROM websites WHERE owner_id = ?)`;
+      try { await db.run(`DELETE FROM session_customizations WHERE website_id ${sub}`, [uid]); } catch {}
       await db.run(`DELETE FROM page_views        WHERE website_id ${sub}`, [uid]);
       await db.run(`DELETE FROM redirect_commands WHERE website_id ${sub}`, [uid]);
       await db.run(`DELETE FROM sessions          WHERE website_id ${sub}`, [uid]);
@@ -250,6 +287,51 @@ router.get('/', async (req, res) => {
   } catch (err) {
     console.error('List sessions error:', err);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ─── Custom Logo Library (must be defined BEFORE /:id) ────────────────────────
+router.get('/custom-logos', async (req, res) => {
+  try {
+    const ownerId = req.effectiveUserId != null ? req.effectiveUserId : null;
+    const logos = await sessionCustomizations.listLogoAssets(ownerId);
+    res.json({ logos });
+  } catch (err) {
+    console.error('List custom logos error:', err);
+    res.status(500).json({ error: 'Failed to load custom logos' });
+  }
+});
+
+router.post('/custom-logos', requireAction('sessions', 'customize'), logoUpload.single('logo'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'No image file uploaded' });
+    }
+    const ownerId = req.effectiveUserId != null ? req.effectiveUserId : req.user.id;
+    const logo = await sessionCustomizations.saveLogoAsset({
+      ownerId,
+      name: req.body?.name || req.file.originalname,
+      buffer: req.file.buffer,
+      originalname: req.file.originalname,
+      mimetype: req.file.mimetype
+    });
+    res.json({ ok: true, logo });
+  } catch (err) {
+    console.error('Upload custom logo error:', err);
+    res.status(400).json({ error: err.message || 'Failed to upload custom logo' });
+  }
+});
+
+router.delete('/custom-logos/:assetId', requireAction('sessions', 'customize'), async (req, res) => {
+  try {
+    const ownerId = req.effectiveUserId != null ? req.effectiveUserId : null;
+    const result = await sessionCustomizations.deleteLogoAsset(req.params.assetId, ownerId);
+    if (result.notFound) return res.status(404).json({ error: 'Logo not found' });
+    if (result.forbidden) return res.status(403).json({ error: 'Not allowed to delete this logo' });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete custom logo error:', err);
+    res.status(500).json({ error: 'Failed to delete custom logo' });
   }
 });
 
@@ -476,6 +558,7 @@ router.delete('/:id', requireAction('sessions', 'delete'), async (req, res) => {
       return res.status(404).json({ error: 'Session not found' });
     }
 
+    try { await db.run('DELETE FROM session_customizations WHERE session_id = ?', [sessionId]); } catch {}
     await db.run('DELETE FROM page_views WHERE session_id = ?', [sessionId]);
     await db.run('DELETE FROM redirect_commands WHERE session_id = ?', [sessionId]);
     await db.run('DELETE FROM activity_feed WHERE session_id = ?', [sessionId]);
@@ -512,6 +595,132 @@ router.delete('/:id', requireAction('sessions', 'delete'), async (req, res) => {
   } catch (err) {
     console.error('Delete session error:', err);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ─── Session-Scoped Page Customizations ──────────────────────────────────────
+router.get('/:id/customizations', async (req, res) => {
+  try {
+    const loaded = await _loadScopedSessionWebsite(req, req.params.id);
+    if (!loaded) return res.status(404).json({ error: 'Session not found' });
+
+    const result = await sessionCustomizations.getSessionCustomizations(req.params.id, loaded.website);
+    res.json({ sessionId: req.params.id, ...result });
+  } catch (err) {
+    console.error('Get session customizations error:', err);
+    res.status(500).json({ error: 'Failed to load session customizations' });
+  }
+});
+
+router.put('/:id/customizations', requireAction('sessions', 'customize'), async (req, res) => {
+  try {
+    const loaded = await _loadScopedSessionWebsite(req, req.params.id);
+    if (!loaded) return res.status(404).json({ error: 'Session not found' });
+
+    const payload = (req.body && req.body.values && typeof req.body.values === 'object')
+      ? req.body.values
+      : (req.body || {});
+
+    const result = await sessionCustomizations.updateSessionCustomizations(
+      req.params.id,
+      loaded.website,
+      payload
+    );
+
+    sessionCustomizations.broadcastSessionCustomizations(
+      req.app.get('io'),
+      req.params.id,
+      result.directives
+    );
+
+    await writeAudit(req, 'Updated session page customizations', 'session', {
+      session_id: req.params.id,
+      website_name: loaded.website.name,
+      keys: Object.keys(payload || {})
+    });
+
+    // Notify in the admin Notifications Bell popup
+    try {
+      const schemaFields = (result.schema && Array.isArray(result.schema.fields)) ? result.schema.fields : [];
+      const changedSummary = Object.entries(payload || {}).map(([k, v]) => {
+        const f = schemaFields.find(item => item.key === k);
+        const label = f ? f.label : k;
+        const raw = v == null ? '' : String(v).trim();
+        if (!raw) return `${label}: reset`;
+        if (f && f.type === 'logo') return `${label}: updated`;
+        const matchedDir = (result.directives || []).find(d => d.key === k);
+        return `${label}: ${matchedDir ? matchedDir.value : raw}`;
+      });
+      if (changedSummary.length > 0) {
+        const siteLabel = loaded.website.name || 'Session';
+        const recipients = new Set([Number(req.user.id)]);
+        if (loaded.website.owner_id != null) recipients.add(Number(loaded.website.owner_id));
+        const io = req.app.get('io');
+        for (const uid of recipients) {
+          await notificationService.createNotification(io, uid, {
+            type: 'success',
+            title: 'Page Customization Updated',
+            message: `${siteLabel} (${req.params.id.slice(0, 8)}…) — ${changedSummary.join(', ')}`,
+            link: `#/sessions?id=${req.params.id}`,
+            event: 'session_customized',
+            actorId: req.user.id
+          });
+        }
+      }
+    } catch { /* non-fatal */ }
+
+    res.json({ ok: true, sessionId: req.params.id, ...result });
+  } catch (err) {
+    console.error('Update session customizations error:', err);
+    res.status(400).json({ error: err.message || 'Failed to update session customizations' });
+  }
+});
+
+router.delete('/:id/customizations', requireAction('sessions', 'customize'), async (req, res) => {
+  try {
+    const loaded = await _loadScopedSessionWebsite(req, req.params.id);
+    if (!loaded) return res.status(404).json({ error: 'Session not found' });
+
+    const customKey = req.query.key ? String(req.query.key) : null;
+    const result = await sessionCustomizations.clearSessionCustomizations(
+      req.params.id,
+      loaded.website,
+      customKey
+    );
+
+    sessionCustomizations.broadcastSessionCustomizations(
+      req.app.get('io'),
+      req.params.id,
+      result.directives
+    );
+
+    await writeAudit(req, 'Reset session page customizations', 'session', {
+      session_id: req.params.id,
+      website_name: loaded.website.name,
+      key: customKey || 'all'
+    });
+
+    try {
+      const siteLabel = loaded.website.name || 'Session';
+      const recipients = new Set([Number(req.user.id)]);
+      if (loaded.website.owner_id != null) recipients.add(Number(loaded.website.owner_id));
+      const io = req.app.get('io');
+      for (const uid of recipients) {
+        await notificationService.createNotification(io, uid, {
+          type: 'info',
+          title: 'Page Customization Reset',
+          message: `${siteLabel} (${req.params.id.slice(0, 8)}…) — ${customKey ? `Reset ${customKey}` : 'All customizations cleared'}`,
+          link: `#/sessions?id=${req.params.id}`,
+          event: 'session_customized',
+          actorId: req.user.id
+        });
+      }
+    } catch { /* non-fatal */ }
+
+    res.json({ ok: true, sessionId: req.params.id, ...result });
+  } catch (err) {
+    console.error('Delete session customizations error:', err);
+    res.status(500).json({ error: 'Failed to reset session customizations' });
   }
 });
 

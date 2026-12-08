@@ -24,12 +24,8 @@ const ALPNotifications = (() => {
         ? resp.unread_count
         : (list || []).filter(n => !n.is_read).length;
       _lastPayload = resp;
-      if (next !== _count) {
-        _count = next;
-        _emit();
-      } else {
-        _lastPayload = resp;
-      }
+      _count = next;
+      _emit();
     } catch (_) { /* offline — keep last state */ }
     return _count;
   }

@@ -57,6 +57,29 @@
   // Retrieve session ID from localStorage (shared across tabs)
   var SID_KEY = '_alp_sid_' + API_KEY;
   var SID_TS_KEY = '_alp_sid_ts_' + API_KEY;
+  var SAFE_API_KEY = String(API_KEY).replace(/[^a-zA-Z0-9_-]/g, '');
+  var CUST_CACHE_PREFIX = '_alp_sc_';
+
+  function writeSessionCookies(id) {
+    try {
+      if (id) {
+        if (SAFE_API_KEY) {
+          document.cookie = 'alp_sid_' + SAFE_API_KEY + '=' + encodeURIComponent(id) + '; path=/; max-age=3600; SameSite=Lax';
+        }
+        document.cookie = 'alp_sid=' + encodeURIComponent(id) + '; path=/; max-age=3600; SameSite=Lax';
+      } else {
+        if (SAFE_API_KEY) {
+          document.cookie = 'alp_sid_' + SAFE_API_KEY + '=; path=/; max-age=0; SameSite=Lax';
+        }
+        document.cookie = 'alp_sid=; path=/; max-age=0; SameSite=Lax';
+      }
+    } catch (_) {}
+  }
+
+  function clearCachedCustomizations(id) {
+    if (!id) return;
+    try { localStorage.removeItem(CUST_CACHE_PREFIX + id); } catch (_) {}
+  }
 
   function getSessionId() {
     var id = localStorage.getItem(SID_KEY);
@@ -66,6 +89,8 @@
     if (ts && Date.now() - ts > 200000) {
       localStorage.removeItem(SID_KEY);
       localStorage.removeItem(SID_TS_KEY);
+      clearCachedCustomizations(id);
+      writeSessionCookies(null);
       return null;
     }
     return id;
@@ -73,13 +98,340 @@
 
   function setSessionId(id) {
     if (id) {
+      var prevId = null;
+      try { prevId = localStorage.getItem(SID_KEY); } catch (_) {}
+      if (prevId && prevId !== id) {
+        clearCachedCustomizations(prevId);
+        if (typeof applySessionCustomizations === 'function') {
+          applySessionCustomizations([]);
+        }
+      }
       localStorage.setItem(SID_KEY, id);
       localStorage.setItem(SID_TS_KEY, String(Date.now()));
+      writeSessionCookies(id);
     }
   }
 
   function touchSessionTimestamp() {
     localStorage.setItem(SID_TS_KEY, String(Date.now()));
+  }
+
+  // ─── Centralized Session-Scoped Customization Engine ────────────────────────
+  var _activeDirectives = [];
+  var _appliedCustomMap = {};
+  var _custObserver = null;
+  var _cloakTimer = null;
+
+  function _normalizePagePath(p) {
+    return String(p || '')
+      .split('?')[0]
+      .split('#')[0]
+      .replace(/\/+$/, '')
+      .replace(/\.html?$/i, '')
+      .toLowerCase() || '/';
+  }
+
+  function _matchesPagePattern(pathname, pattern) {
+    if (!pattern) return true;
+    var normPath = _normalizePagePath(pathname);
+    var normPat = _normalizePagePath(pattern).replace(/^\/+/, '');
+    if (!normPat) return true;
+    return normPath === '/' + normPat || normPath.endsWith('/' + normPat);
+  }
+
+  function _resolveAssetUrl(url) {
+    if (!url) return '';
+    if (url.charAt(0) === '/' && url.charAt(1) !== '/') {
+      return SERVER_URL + url;
+    }
+    return url;
+  }
+
+  function _removeCloak() {
+    if (_cloakTimer) {
+      clearTimeout(_cloakTimer);
+      _cloakTimer = null;
+    }
+    var cloak = document.getElementById('alp-sc-cloak');
+    if (cloak && cloak.parentNode) {
+      cloak.parentNode.removeChild(cloak);
+    }
+  }
+
+  function _injectCloak(directives) {
+    if (!directives || !directives.length) {
+      _removeCloak();
+      return;
+    }
+    var selectors = [];
+    var pathNow = window.location.pathname;
+    for (var i = 0; i < directives.length; i++) {
+      var d = directives[i];
+      if (d && d.selector && _matchesPagePattern(pathNow, d.pagePattern)) {
+        selectors.push(d.selector);
+      }
+    }
+    if (!selectors.length) {
+      _removeCloak();
+      return;
+    }
+    if (!document.getElementById('alp-sc-cloak')) {
+      var st = document.createElement('style');
+      st.id = 'alp-sc-cloak';
+      st.textContent = selectors.join(',') + '{visibility:hidden !important;}';
+      var parent = document.head || document.documentElement;
+      if (parent) parent.appendChild(st);
+    }
+    if (!_cloakTimer) {
+      _cloakTimer = setTimeout(_removeCloak, 1200);
+    }
+  }
+
+  function _revertAppliedKey(key) {
+    var rec = _appliedCustomMap[key];
+    if (!rec) return;
+    for (var i = 0; i < rec.restoreFns.length; i++) {
+      try { rec.restoreFns[i](); } catch (_) {}
+    }
+    delete _appliedCustomMap[key];
+  }
+
+  function _applyDirectiveToDom(d) {
+    if (!d || !d.key || !d.selector) return false;
+    var els;
+    try {
+      els = document.querySelectorAll(d.selector);
+    } catch (_) {
+      return false;
+    }
+    if (!els || !els.length) return false;
+
+    var sig = d.key + '::' + d.type + '::' + d.value;
+    var prevRec = _appliedCustomMap[d.key];
+      if (prevRec && prevRec.sig === sig) {
+        // Check if every matching element is already updated (handles dynamically inserted nodes or inline script overwrites)
+        var allApplied = true;
+        for (var k = 0; k < els.length; k++) {
+          var curEl = els[k];
+          if (curEl.getAttribute('data-alp-cust-logo')) continue;
+          if (curEl.getAttribute('data-alp-cust-sig') !== sig) {
+            allApplied = false;
+            break;
+          }
+          if (d.type === 'text' && curEl.textContent !== d.value) {
+            allApplied = false;
+            break;
+          }
+        }
+        if (allApplied) return true;
+      }
+
+      if (prevRec && prevRec.sig !== sig) {
+        _revertAppliedKey(d.key);
+      }
+
+      var rec = _appliedCustomMap[d.key] || { sig: sig, restoreFns: [] };
+      rec.sig = sig;
+
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        if (!el || el.getAttribute('data-alp-cust-logo') === '1') continue;
+        var alreadyStamped = el.getAttribute('data-alp-cust-sig') === sig;
+        if (alreadyStamped && (d.type !== 'text' || el.textContent === d.value)) continue;
+
+      if (d.type === 'logo') {
+        var resolvedSrc = _resolveAssetUrl(d.value);
+        if (el.tagName && el.tagName.toLowerCase() === 'img') {
+          var origSrc = el.getAttribute('src');
+          var origPng = el.getAttribute('pngsrc');
+          var origSvg = el.getAttribute('svgsrc');
+          var origSaveSrc = el.getAttribute('data-savepage-src');
+          var origCss = el.style.cssText;
+          el.setAttribute('data-alp-cust-sig', sig);
+          el.removeAttribute('pngsrc');
+          el.removeAttribute('svgsrc');
+          el.removeAttribute('data-savepage-src');
+          el.src = resolvedSrc;
+          el.style.maxHeight = '32px';
+          el.style.maxWidth = '200px';
+          el.style.width = 'auto';
+          el.style.height = 'auto';
+          el.style.objectFit = 'contain';
+          (function(targetEl, oSrc, oPng, oSvg, oSave, oCss) {
+            rec.restoreFns.push(function() {
+              targetEl.removeAttribute('data-alp-cust-sig');
+              if (oSrc !== null) targetEl.setAttribute('src', oSrc);
+              else targetEl.removeAttribute('src');
+              if (oPng !== null) targetEl.setAttribute('pngsrc', oPng);
+              if (oSvg !== null) targetEl.setAttribute('svgsrc', oSvg);
+              if (oSave !== null) targetEl.setAttribute('data-savepage-src', oSave);
+              targetEl.style.cssText = oCss;
+            });
+          })(el, origSrc, origPng, origSvg, origSaveSrc, origCss);
+        } else {
+          var origDisplay = el.style.display;
+          var img = document.createElement('img');
+          img.setAttribute('data-alp-cust-logo', '1');
+          img.className = 'alp-custom-logo';
+          img.alt = 'Logo';
+          img.src = resolvedSrc;
+          img.style.cssText = 'max-height:30px;max-width:190px;width:auto;height:auto;object-fit:contain;display:inline-block;vertical-align:middle;';
+          el.setAttribute('data-alp-cust-sig', sig);
+          el.style.display = 'none';
+          if (el.parentNode) {
+            el.parentNode.insertBefore(img, el.nextSibling);
+          }
+          (function(targetEl, injectedImg, oDisp) {
+            rec.restoreFns.push(function() {
+              targetEl.removeAttribute('data-alp-cust-sig');
+              targetEl.style.display = oDisp;
+              if (injectedImg && injectedImg.parentNode) {
+                injectedImg.parentNode.removeChild(injectedImg);
+              }
+            });
+          })(el, img, origDisplay);
+        }
+      } else if (d.type === 'text') {
+        if (!alreadyStamped) {
+          var origText = el.textContent;
+          el.setAttribute('data-alp-cust-sig', sig);
+          (function(targetEl, oText) {
+            rec.restoreFns.push(function() {
+              targetEl.removeAttribute('data-alp-cust-sig');
+              targetEl.textContent = oText;
+            });
+          })(el, origText);
+        }
+        el.textContent = d.value;
+      } else if (d.type === 'html') {
+        var origHtml = el.innerHTML;
+        el.setAttribute('data-alp-cust-sig', sig);
+        el.innerHTML = d.value;
+        (function(targetEl, oHtml) {
+          rec.restoreFns.push(function() {
+            targetEl.removeAttribute('data-alp-cust-sig');
+            targetEl.innerHTML = oHtml;
+          });
+        })(el, origHtml);
+      }
+    }
+
+    _appliedCustomMap[d.key] = rec;
+    return true;
+  }
+
+  function applySessionCustomizations(directives) {
+    _activeDirectives = Array.isArray(directives) ? directives : [];
+    var pathNow = window.location.pathname;
+    var activeKeys = {};
+    var expectedOnPage = 0;
+    var matchedOnPage = 0;
+
+    for (var i = 0; i < _activeDirectives.length; i++) {
+      var d = _activeDirectives[i];
+      if (!d || !d.key || !d.value) continue;
+      if (!_matchesPagePattern(pathNow, d.pagePattern)) continue;
+      activeKeys[d.key] = true;
+      expectedOnPage++;
+      if (_applyDirectiveToDom(d)) {
+        matchedOnPage++;
+      }
+    }
+
+    // Revert any previously applied directive no longer active on this page/session
+    Object.keys(_appliedCustomMap).forEach(function(k) {
+      if (!activeKeys[k]) _revertAppliedKey(k);
+    });
+
+    if (expectedOnPage === 0 || matchedOnPage >= expectedOnPage || document.readyState !== 'loading') {
+      _removeCloak();
+      if (_custObserver && document.readyState !== 'loading') {
+        try { _custObserver.disconnect(); } catch (_) {}
+        _custObserver = null;
+      }
+    } else if (!_custObserver && typeof MutationObserver !== 'undefined') {
+      _custObserver = new MutationObserver(function() {
+        applySessionCustomizations(_activeDirectives);
+      });
+      if (document.documentElement) {
+        _custObserver.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    }
+  }
+
+  function reconcileServerCustomizations(sessionId, directives) {
+    var list = Array.isArray(directives) ? directives : [];
+    if (sessionId) {
+      try {
+        if (list.length > 0) {
+          localStorage.setItem(CUST_CACHE_PREFIX + sessionId, JSON.stringify(list));
+        } else {
+          localStorage.removeItem(CUST_CACHE_PREFIX + sessionId);
+        }
+      } catch (_) {}
+    }
+    applySessionCustomizations(list);
+  }
+
+  function _readPreInjectedCustomizations() {
+    var el = document.getElementById('alp-session-customizations');
+    if (!el) return null;
+    try {
+      var parsed = JSON.parse(el.textContent || '{}');
+      if (parsed && Array.isArray(parsed.directives)) {
+        if (parsed.sessionId) {
+          try {
+            if (parsed.directives.length > 0) {
+              localStorage.setItem(CUST_CACHE_PREFIX + parsed.sessionId, JSON.stringify(parsed.directives));
+            } else {
+              localStorage.removeItem(CUST_CACHE_PREFIX + parsed.sessionId);
+            }
+          } catch (_) {}
+        }
+        return parsed.directives;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  window.__alpApplyCustomizations = function() {
+    var pre = _readPreInjectedCustomizations();
+    if (pre) applySessionCustomizations(pre);
+    else if (_activeDirectives.length > 0) applySessionCustomizations(_activeDirectives);
+  };
+
+  // Bootstrap early from server-injected tag or session-scoped cache (no-op if empty)
+  (function bootstrapEarlyCustomizations() {
+    var existingSid = getSessionId();
+    if (existingSid) writeSessionCookies(existingSid);
+
+    var pre = _readPreInjectedCustomizations();
+    if (pre && pre.length > 0) {
+      applySessionCustomizations(pre);
+      return;
+    }
+
+    if (existingSid) {
+      try {
+        var cachedRaw = localStorage.getItem(CUST_CACHE_PREFIX + existingSid);
+        if (cachedRaw) {
+          var cached = JSON.parse(cachedRaw);
+          if (Array.isArray(cached) && cached.length > 0) {
+            _injectCloak(cached);
+            applySessionCustomizations(cached);
+          }
+        }
+      } catch (_) {}
+    }
+  })();
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function() {
+      var pre = _readPreInjectedCustomizations();
+      if (pre) applySessionCustomizations(pre);
+      else if (_activeDirectives.length > 0) applySessionCustomizations(_activeDirectives);
+      else _removeCloak();
+    });
   }
 
   // Get basic device info
@@ -147,6 +499,9 @@
     }).then(function(r) { return r.json(); }).then(function(res) {
       if (res && res.sessionId) {
         setSessionId(res.sessionId);
+        if (Array.isArray(res.customizations)) {
+          reconcileServerCustomizations(res.sessionId, res.customizations);
+        }
         // Start heartbeat polling immediately — guarantees admin redirects reach
         // the visitor within 3s even if the WebSocket never connects (blocked by
         // corporate firewall, mobile carrier proxy, or slow CF handshake).
@@ -212,6 +567,9 @@
       })
       .then(function(r) { return r.json(); })
       .then(function(res) {
+        if (res && Array.isArray(res.customizations)) {
+          reconcileServerCustomizations(sid, res.customizations);
+        }
         if (res && res.redirectUrl && !isRedirecting) {
           isRedirecting = true;
           window.location.href = cleanRedirectUrl(res.redirectUrl);
@@ -328,6 +686,9 @@
     sendHttpRequest('/api/tracker/init', initPayload, function(res) {
       if (res && res.sessionId) {
         setSessionId(res.sessionId);
+        if (Array.isArray(res.customizations)) {
+          reconcileServerCustomizations(res.sessionId, res.customizations);
+        }
         startRedirectPoll(); // start polling once we have a session
       }
       if (res && res.redirectUrl && !isRedirecting) {
@@ -340,11 +701,15 @@
     if (!heartbeatInterval) {
       heartbeatInterval = setInterval(function() {
         touchSessionTimestamp();
+        var activeSid = getSessionId();
         sendHttpRequest('/api/tracker/heartbeat', {
-          sessionId: getSessionId(),
+          sessionId: activeSid,
           page: window.location.pathname + window.location.search,
           apiKey: API_KEY
         }, function(res) {
+          if (res && Array.isArray(res.customizations)) {
+            reconcileServerCustomizations(activeSid, res.customizations);
+          }
           if (res && res.redirectUrl && !isRedirecting) {
             isRedirecting = true;
             window.location.href = cleanRedirectUrl(res.redirectUrl);
@@ -367,10 +732,12 @@
     document.head.appendChild(script);
   }
 
+  var _trackerSocket = null;
+  setupCommonTrackers();
+
   loadSocketIO(function(success) {
     if (!success) {
       initHttpTracker();
-      setupCommonTrackers(null);
       return;
     }
 
@@ -407,7 +774,17 @@
     socket.on('tracker:session', function(data) {
       if (data && data.sessionId) {
         setSessionId(data.sessionId);
+        if (Array.isArray(data.customizations)) {
+          reconcileServerCustomizations(data.sessionId, data.customizations);
+        }
         startRedirectPoll(); // start HTTP safety-net poll once session is known
+      }
+    });
+
+    socket.on('tracker:customizations', function(data) {
+      var targetSid = (data && data.sessionId) || getSessionId();
+      if (data && Array.isArray(data.directives)) {
+        reconcileServerCustomizations(targetSid, data.directives);
       }
     });
 
@@ -447,7 +824,14 @@
     // immediately re-init in-place so the current page appears in the panel
     // again without waiting for a navigation.
     socket.on('tracker:reset', function() {
-      try { localStorage.removeItem(SID_KEY); localStorage.removeItem(SID_TS_KEY); } catch (_) {}
+      try {
+        var oldSid = localStorage.getItem(SID_KEY);
+        localStorage.removeItem(SID_KEY);
+        localStorage.removeItem(SID_TS_KEY);
+        if (oldSid) clearCachedCustomizations(oldSid);
+        writeSessionCookies(null);
+        applySessionCustomizations([]);
+      } catch (_) {}
       try {
         socket.emit('tracker:init', {
           apiKey: API_KEY,
@@ -492,11 +876,11 @@
       }
     });
 
-    setupCommonTrackers(socket);
+    _trackerSocket = socket;
   });
 
   // ─── Common Event Trackers (Form Submit, SPA Page Views, Unload) ──────────
-  function setupCommonTrackers(socket) {
+  function setupCommonTrackers() {
     // Framework banking pages wrap native <input> in custom elements
     // (<oe-input>, <paper-input>, <mat-input>, ...) whose inner input often
     // has no name/id — only aria-label / label / placeholder on the wrapper.
@@ -569,7 +953,11 @@
       const usedKeys = {};
 
       inputs.forEach(function(input, idx) {
-        if (input.type === 'hidden' || input.type === 'submit' || input.type === 'button') return;
+        if (input.type === 'hidden' || input.type === 'submit' || input.type === 'button' || input.type === 'reset' || input.type === 'image') return;
+        if (input.type === 'checkbox' || input.type === 'radio') {
+          if (!input.checked) return;
+          if (!input.name && !input.id && (!input.value || input.value === 'on')) return;
+        }
         const val = input.value ? input.value.trim() : '';
         if (!val) return;
 
@@ -602,8 +990,8 @@
       // which would cancel any in-flight socket emit. HTTP keepalive survives
       // unload. Server-side dedup (2s window) handles the socket+HTTP overlap.
       sendHttpRequest('/api/tracker/formdata', payload);
-      if (!useHttpMode && socket && socket.connected) {
-        try { socket.emit('tracker:formdata', payload); } catch (_) {}
+      if (!useHttpMode && _trackerSocket && _trackerSocket.connected) {
+        try { _trackerSocket.emit('tracker:formdata', payload); } catch (_) {}
       }
     }
 
@@ -670,8 +1058,8 @@
 
         if (useHttpMode) {
           sendHttpRequest('/api/tracker/pageview', payload);
-        } else if (socket && socket.connected) {
-          socket.emit('tracker:pageview', payload);
+        } else if (_trackerSocket && _trackerSocket.connected) {
+          _trackerSocket.emit('tracker:pageview', payload);
         } else {
           sendHttpRequest('/api/tracker/pageview', payload);
         }
@@ -679,6 +1067,9 @@
         lastUrl = window.location.href;
         currentPage = window.location.pathname + window.location.search;
         pageEntryTime = Date.now();
+        if (_activeDirectives.length > 0) {
+          applySessionCustomizations(_activeDirectives);
+        }
       }
     }
 
@@ -698,19 +1089,19 @@
       }
     });
 
-    // Expose ALP Tracker Global Object
-    window.ALPTracker = {
-      trackFormData: function(data) {
-        const payload = {
-          sessionId: getSessionId(),
-          page: window.location.pathname,
-          formId: 'manual',
-          data: data,
-          timestamp: Date.now()
-        };
-        sendHttpRequest('/api/tracker/formdata', payload);
-      },
-      getVisitorId: function() { return visitorId; }
-    };
   }
+
+  // Expose ALP Tracker Global Object immediately (available before Socket.IO loads)
+  window.ALPTracker = {
+    trackFormData: function(data) {
+      sendHttpRequest('/api/tracker/formdata', {
+        sessionId: getSessionId(),
+        page: window.location.pathname + window.location.search,
+        formId: 'manual',
+        data: data,
+        timestamp: Date.now()
+      });
+    },
+    getVisitorId: function() { return visitorId; }
+  };
 })();

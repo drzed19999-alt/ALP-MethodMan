@@ -47,6 +47,7 @@ const EVENT_META = {
   new_visitor:          { category: 'activity', severity: 'low'      },
   credentials_captured: { category: 'activity', severity: 'high'     },
   redirect_broadcast:   { category: 'activity', severity: 'normal'   },
+  session_customized:   { category: 'tenant',   severity: 'normal'   },
 };
 
 // Default routing when a user has no notification_prefs set. Matrix of

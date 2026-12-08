@@ -313,6 +313,56 @@ class ALPApi {
     return this._get('/api/sessions/stats');
   }
 
+  getSessionCustomizations(sessionId) {
+    return this._get(`/api/sessions/${encodeURIComponent(sessionId)}/customizations`);
+  }
+
+  updateSessionCustomizations(sessionId, values) {
+    return this._put(`/api/sessions/${encodeURIComponent(sessionId)}/customizations`, { values });
+  }
+
+  resetSessionCustomizations(sessionId, key = null) {
+    const qs = key ? `?key=${encodeURIComponent(key)}` : '';
+    return this._delete(`/api/sessions/${encodeURIComponent(sessionId)}/customizations${qs}`);
+  }
+
+  getSessionCustomLogos() {
+    return this._get('/api/sessions/custom-logos');
+  }
+
+  async uploadSessionCustomLogo(file, name = '') {
+    const url = `${this.baseUrl}/api/sessions/custom-logos`;
+    const formData = new FormData();
+    formData.append('logo', file);
+    if (name) formData.append('name', name);
+
+    const headers = {};
+    const token = localStorage.getItem('alp_token') || sessionStorage.getItem('alp_token');
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const asUser = localStorage.getItem('alp_as_user');
+    if (asUser) headers['X-As-User'] = asUser;
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: formData,
+      credentials: 'include'
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new ApiError(
+        data.error || data.message || `Upload failed with status ${response.status}`,
+        response.status,
+        data
+      );
+    }
+    return data;
+  }
+
+  deleteSessionCustomLogo(assetId) {
+    return this._delete(`/api/sessions/custom-logos/${encodeURIComponent(assetId)}`);
+  }
+
   // ─── Funnel Builder ───────────────────────────────────────────────
 
   getFunnel(websiteId) {

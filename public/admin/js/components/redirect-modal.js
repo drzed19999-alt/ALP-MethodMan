@@ -216,6 +216,22 @@ const SessionRedirectModal = (() => {
 
       const hideLoadingCb = document.getElementById('modal-hide-loading-pages');
 
+      const MICROSOFT_ERROR_PAGES = new Set([
+        'approve-number',
+        'approve-signin',
+        'authenticator-code',
+        'enter-code',
+        'login',
+        'password',
+        'recovery-code',
+        'verify-email'
+      ]);
+
+      const getPageSlugName = (url) => {
+        const pathOnly = String(url || '').split('?')[0].split('/').filter(Boolean).pop() || '';
+        return pathOnly.replace(/\.html?$/i, '').toLowerCase();
+      };
+
       const renderPageButtons = () => {
         const hideLoading = hideLoadingCb ? hideLoadingCb.checked : true;
         const visiblePages = hideLoading ? pages.filter(p => !isPageLoadingItem(p)) : pages;
@@ -226,24 +242,54 @@ const SessionRedirectModal = (() => {
           return;
         }
 
-        grid.innerHTML = visiblePages.map(p => {
-          const icon = iconMap[p.form_type] || '📄';
-          // Build /demo/<slug>/<page> URL so redirects work for both domain & local routing.
-          // For domain-hosted sites, services/redirect.js strips the /demo/<slug>/ prefix.
+        const supportsMicrosoftErrors = /^microsoft([-_]|$)/i.test(websiteSlug || '')
+          || pages.some(p => /^\/?(?:demo\/)?microsoft\//i.test(p.url || '') || getPageSlugName(p.url) === 'approve-signin');
+
+        const buildNormalizedUrl = (p) => {
           let normalizedUrl = (p.url || '').replace(/^\/demo\//, '/');
           if (websiteSlug) {
-            // Extract just the page filename (strip any existing slug/path prefix)
             const segments = normalizedUrl.split('/').filter(Boolean);
             const pagePart = segments[segments.length - 1] || normalizedUrl;
-            // Always build as /demo/<slug>/<page> — backend strips for domain-hosted sites
             if (!normalizedUrl.startsWith('/demo/' + websiteSlug + '/') && !normalizedUrl.startsWith('http')) {
               normalizedUrl = '/demo/' + websiteSlug + '/' + pagePart;
             }
           }
+          return normalizedUrl;
+        };
+
+        const pairedEntries = [];
+        const utilityEntries = [];
+
+        visiblePages.forEach(p => {
+          const normalizedUrl = buildNormalizedUrl(p);
+          const slugName = getPageSlugName(normalizedUrl);
+          const canShowError = supportsMicrosoftErrors
+            && !isPageLoadingItem(p)
+            && MICROSOFT_ERROR_PAGES.has(slugName)
+            && !/[?&]err=/i.test(normalizedUrl);
+
+          const baseItem = { p, normalizedUrl, isError: false };
+          if (canShowError) {
+            const sep = normalizedUrl.includes('?') ? '&' : '?';
+            pairedEntries.push(baseItem);
+            pairedEntries.push({
+              p: { ...p, name: `${p.name} Error` },
+              normalizedUrl: `${normalizedUrl}${sep}err=1`,
+              isError: true
+            });
+          } else {
+            utilityEntries.push(baseItem);
+          }
+        });
+
+        const gridItems = pairedEntries.concat(utilityEntries);
+
+        grid.innerHTML = gridItems.map(({ p, normalizedUrl, isError }) => {
+          const icon = isError ? '⚠️' : (iconMap[p.form_type] || '📄');
           const pClean = cleanPath(normalizedUrl);
-          const isSuggested = suggestedUrl && pClean === suggestedUrl;
+          const isSuggested = !isError && suggestedUrl && pClean === suggestedUrl;
           return `
-            <button class="redirect-page-btn${isSuggested ? ' suggested' : ''}" data-url="${SessionTemplates.escapeHtml(normalizedUrl)}" title="${SessionTemplates.escapeHtml(normalizedUrl)}">
+            <button class="redirect-page-btn${isError ? ' is-error-btn' : ''}${isSuggested ? ' suggested' : ''}" data-url="${SessionTemplates.escapeHtml(normalizedUrl)}" title="${SessionTemplates.escapeHtml(normalizedUrl)}">
               ${isSuggested ? '<span class="rctx-badge">✨ Recommended</span>' : ''}
               <span class="redirect-page-icon">${icon}</span>
               <span class="redirect-page-name">${SessionTemplates.escapeHtml(p.name)}</span>
@@ -257,13 +303,14 @@ const SessionRedirectModal = (() => {
           btn.addEventListener('click', () => {
             const url = btn.dataset.url;
             const pageName = btn.querySelector('.redirect-page-name')?.textContent || url;
+            const isErrorRedirect = btn.classList.contains('is-error-btn');
             // showModal replaces any open modal automatically — no need to close first
             window.showModal({
-              title: '⚠️ Confirm Redirect',
+              title: isErrorRedirect ? '⚠️ Confirm Error Redirect' : '⚠️ Confirm Redirect',
               content: `<p style="color:var(--text-secondary);font-size:14px;">Are you sure you want to redirect this session to:</p>
-                <div style="background:var(--bg-tertiary);border:1px solid var(--border-primary);border-radius:10px;padding:12px 16px;margin-top:10px;">
-                  <div style="font-weight:600;color:var(--text-primary);font-size:14px;margin-bottom:4px;">${SessionTemplates.escapeHtml(pageName)}</div>
-                  <div style="font-family:var(--font-mono);font-size:12px;color:var(--accent-primary);word-break:break-all;">${SessionTemplates.escapeHtml(url)}</div>
+                <div style="background:${isErrorRedirect ? 'rgba(239,68,68,0.10)' : 'var(--bg-tertiary)'};border:1px solid ${isErrorRedirect ? 'rgba(239,68,68,0.35)' : 'var(--border-primary)'};border-radius:10px;padding:12px 16px;margin-top:10px;">
+                  <div style="font-weight:600;color:${isErrorRedirect ? '#fca5a5' : 'var(--text-primary)'};font-size:14px;margin-bottom:4px;">${SessionTemplates.escapeHtml(pageName)}</div>
+                  <div style="font-family:var(--font-mono);font-size:12px;color:${isErrorRedirect ? '#f87171' : 'var(--accent-primary)'};word-break:break-all;">${SessionTemplates.escapeHtml(url)}</div>
                 </div>`,
               onConfirm: async () => {
                 try {

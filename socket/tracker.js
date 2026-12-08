@@ -3,6 +3,7 @@ const { getAdapter } = require('../database/adapter');
 const telegramService = require('../services/telegram');
 const redirectService = require('../services/redirect');
 const notificationService = require('../services/notification');
+const sessionCustomizations = require('../services/sessionCustomizations');
 
 const _deletedSessionIds = new Set();
 
@@ -137,8 +138,9 @@ function setupTrackerNamespace(io, trackerNsp) {
         }
 
         const session = await db.get(SESSION_SELECT, [sessionId]);
+        const customizations = await sessionCustomizations.getDirectivesForSession(sessionId, website).catch(() => []);
 
-        socket.emit('tracker:session', { sessionId });
+        socket.emit('tracker:session', { sessionId, customizations });
 
         const adminNsp = io.of('/admin');
         if (existingSession) {

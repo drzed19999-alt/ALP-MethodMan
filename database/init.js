@@ -532,6 +532,36 @@ function initialize() {
     console.warn('[init] antibot tables setup warning:', e.message);
   }
 
+  // ─── Session-scoped page customizations (SQLite parity with migration 016) ─
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS session_customizations (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        website_id INTEGER REFERENCES websites(id) ON DELETE CASCADE,
+        custom_key TEXT NOT NULL,
+        custom_type TEXT NOT NULL DEFAULT 'text',
+        value TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (session_id, custom_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_customizations_session ON session_customizations(session_id);
+      CREATE INDEX IF NOT EXISTS idx_session_customizations_website ON session_customizations(website_id);
+
+      CREATE TABLE IF NOT EXISTS session_logo_assets (
+        id TEXT PRIMARY KEY,
+        owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_logo_assets_owner ON session_logo_assets(owner_id, created_at DESC);
+    `);
+  } catch (e) {
+    console.warn('[init] session customizations tables setup warning:', e.message);
+  }
+
   // Seed default admin if no users exist
   const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get();
   if (userCount.count === 0) {

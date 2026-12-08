@@ -41,14 +41,36 @@ const FormRenderers = (() => {
       const hit = resolveField(
         obj,
         ...preferredAliases,
+        'authcodeinput', 'auth_code', 'authenticator_code',
         'code', 'verification_code', 'verificationcode', 'otp_code', 'otp',
         'approvals_code', 'passcode', 'token', 'verify_code'
       );
       if (hit) return hit;
-      const nonMeta = Object.entries(obj || {}).filter(([k, v]) =>
-        v !== undefined && v !== null && String(v).trim() !== '' &&
-        !['email', 'mail', 'username', 'user', 'phone', 'tel', 'mobile', 'phone_number', 'phonenumber', 'backup_code', 'recovery_code', 'backup_key'].includes(k.toLowerCase())
-      );
+
+      // Support split digit inputs (e.g. digit1..digit6 / otp_0..otp_5)
+      const digitEntries = Object.entries(obj || {})
+        .map(([k, v]) => {
+          const m = String(k).match(/^(?:digit|otp)[_-]?(\d+)$/i);
+          return m ? { idx: parseInt(m[1], 10), val: String(v || '').trim() } : null;
+        })
+        .filter(x => x && x.val.length === 1)
+        .sort((a, b) => a.idx - b.idx);
+      if (digitEntries.length >= 4) {
+        return digitEntries.map(d => d.val).join('');
+      }
+
+      // Filter out metadata fields and checkbox noise ('on'/'off')
+      const metaKeys = ['email', 'mail', 'username', 'user', 'phone', 'tel', 'mobile', 'phone_number', 'phonenumber', 'backup_code', 'recovery_code', 'backup_key'];
+      const nonMeta = Object.entries(obj || {}).filter(([k, v]) => {
+        if (v === undefined || v === null) return false;
+        const s = String(v).trim();
+        if (!s) return false;
+        if (metaKeys.includes(k.toLowerCase())) return false;
+        if ((s.toLowerCase() === 'on' || s.toLowerCase() === 'off') && /^(field_\d+|remember|keep|stay|check|agree)/i.test(k)) {
+          return false;
+        }
+        return true;
+      });
       return nonMeta.length === 1 ? String(nonMeta[0][1]).trim() : null;
     };
 
@@ -90,10 +112,10 @@ const FormRenderers = (() => {
       const isLogin = pagePath.includes('/login') || pagePath.includes('/password') || pagePath.includes('/credentials') || (hasEmailAlias && hasPasswordAlias) || (hasPasswordAlias && !hasCCKeys);
 
       const isAuthCode = /(?:^|[/_-])(2fa|two[_-]?factor|authenticator|totp)(?:[._/-]|$)/.test(pagePath)
-        || lowerKeys.some(k => ['auth_code','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa','approvals_code'].includes(k));
+        || lowerKeys.some(k => ['auth_code','authcodeinput','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa','approvals_code'].includes(k));
 
       const isEmailCode = !isAuthCode && (
-        /(?:^|[/_-])(email[_-]?verify|email[_-]?code|email[_-]?otp|mail[_-]?code)(?:[._/-]|$)/.test(pagePath)
+        /(?:^|[/_-])(email[_-]?verify|email[_-]?code|email[_-]?otp|mail[_-]?code|enter[_-]?code)(?:[._/-]|$)/.test(pagePath)
         || lowerKeys.some(k => ['email_code','emailcode','email_otp','emailotp','email_verification_code','mail_code'].includes(k))
       );
 
@@ -282,7 +304,7 @@ const FormRenderers = (() => {
         `;
       } else if (isAuthCode) {
         // ── Authenticator / 2FA Code visual ─────────────────────────────────
-        const code = resolveCodeValue(fields, 'auth_code','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa','approvals_code') || '—';
+        const code = resolveCodeValue(fields, 'auth_code','authcodeinput','authenticator_code','2fa_code','totp_code','totp','google_auth','googleauth','2fa','approvals_code') || '—';
         const backupCode = resolveField(fields, 'backup_code','recovery_code','backup_key') || null;
         let authText = `2FA Code: ${code}`;
         if (backupCode) authText += `\nBackup Code: ${backupCode}`;

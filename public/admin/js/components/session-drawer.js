@@ -157,6 +157,20 @@ const SessionDrawer = (() => {
         </div>
 
         <div class="detail-footer">
+          <!-- Page Customization Panel — session-scoped overrides (logo & text) -->
+          <div id="session-custom-outer" class="sc-panel">
+            <div id="session-custom-toggle" class="sc-panel-toggle">
+              <span class="sc-panel-title">
+                🎨 Page Customization (This Session)
+                <span id="session-custom-badge" class="sc-badge" style="display:none;">0 active</span>
+              </span>
+              <span id="session-custom-chevron" style="font-size:10px; color:var(--text-tertiary); transition:transform 0.2s;">▼</span>
+            </div>
+            <div id="session-custom-body" class="sc-panel-body" style="display:none;">
+              <div id="session-custom-fields" style="font-size:11px; color:var(--text-muted);">Loading customization options…</div>
+            </div>
+          </div>
+
           <!-- Inject Text Panel — visible for active sessions only -->
           ${s.is_active ? `
           <div style="border:1px solid rgba(99,102,241,0.25); border-radius:10px; overflow:hidden;">
@@ -346,6 +360,306 @@ const SessionDrawer = (() => {
       // Connect close button
       const closeBtn = panel.querySelector('#detail-close');
       if (closeBtn) closeBtn.addEventListener('click', close);
+
+      // Session-scoped Page Customization panel
+      const scToggle = panel.querySelector('#session-custom-toggle');
+      const scBody = panel.querySelector('#session-custom-body');
+      const scChevron = panel.querySelector('#session-custom-chevron');
+      const scBadge = panel.querySelector('#session-custom-badge');
+      const scFieldsWrap = panel.querySelector('#session-custom-fields');
+
+      if (scToggle && scBody) {
+        scToggle.addEventListener('click', () => {
+          const open = scBody.style.display !== 'none';
+          scBody.style.display = open ? 'none' : 'block';
+          if (scChevron) scChevron.style.transform = open ? '' : 'rotate(180deg)';
+        });
+      }
+
+      if (scFieldsWrap) {
+        (async () => {
+          const scOuter = panel.querySelector('#session-custom-outer');
+          let currentSchema = { fields: [] };
+          let currentValues = {};
+          let logoAssets = [];
+
+          const refreshNotifBell = () => {
+            if (window.ALPNotifications && typeof window.ALPNotifications.refresh === 'function') {
+              window.ALPNotifications.refresh();
+            }
+          };
+
+          const maskEmailPreview = (raw) => {
+            const v = String(raw || '').trim();
+            if (!v) return '';
+            if (v.includes('*')) return v;
+            const p = v.split('@');
+            if (p.length === 2 && p[1]) {
+              const keep = p[0].length > 2 ? p[0].slice(0, 2) : p[0].slice(0, 1);
+              return `${keep}*****@${p[1]}`;
+            }
+            return `${v.slice(0, 2)}*****`;
+          };
+
+          const updateBadge = () => {
+            const activeCount = Object.values(currentValues).filter(v => v && String(v).trim()).length;
+            if (scOuter) scOuter.classList.toggle('has-active', activeCount > 0);
+            if (!scBadge) return;
+            scBadge.textContent = `${activeCount} active`;
+            scBadge.style.display = activeCount > 0 ? 'inline-block' : 'none';
+          };
+
+          const renderCustomPanel = () => {
+            const fields = currentSchema.fields || [];
+            if (!fields.length) {
+              scFieldsWrap.innerHTML = '<div style="font-size:11px;color:var(--text-muted);">No customizable elements defined for this site.</div>';
+              updateBadge();
+              return;
+            }
+
+            const textFields = fields.filter(f => f.type !== 'logo');
+            const logoFields = fields.filter(f => f.type === 'logo');
+
+            let html = '';
+
+            for (const f of logoFields) {
+              const activeLogo = currentValues[f.key] || '';
+              const isLogoInjected = !!activeLogo;
+              const chipsHtml = logoAssets.length
+                ? logoAssets.map(a => `
+                    <div class="sc-logo-chip-wrap ${activeLogo === a.url ? 'active' : ''}">
+                      <button type="button" class="sc-logo-chip" data-sc-logo-key="${SessionTemplates.escapeHtml(f.key)}" data-sc-logo-url="${SessionTemplates.escapeHtml(a.url)}" title="${SessionTemplates.escapeHtml(a.name)}">
+                        <img src="${SessionTemplates.escapeHtml(a.url)}" alt="" />
+                        <span>${SessionTemplates.escapeHtml(a.name)}</span>
+                      </button>
+                      <button type="button" class="sc-logo-chip-del" data-sc-logo-del="${SessionTemplates.escapeHtml(a.id)}" data-sc-logo-del-url="${SessionTemplates.escapeHtml(a.url)}" data-sc-logo-key="${SessionTemplates.escapeHtml(f.key)}" title="Delete uploaded logo">&times;</button>
+                    </div>
+                  `).join('')
+                : '<span style="font-size:10px;color:var(--text-muted);">No uploaded logos yet — upload one above.</span>';
+
+              html += `
+                <div class="sc-card ${isLogoInjected ? 'is-injected' : ''}">
+                  <div class="sc-field-hdr">
+                    <span class="sc-field-lbl">${SessionTemplates.escapeHtml(f.label)}</span>
+                    <div class="sc-hdr-actions">
+                      <span class="sc-status-pill ${isLogoInjected ? 'injected' : ''}">${isLogoInjected ? '✓ Injected' : 'Default'}</span>
+                      ${isLogoInjected ? `<button type="button" class="sc-btn-reset" data-sc-reset-key="${SessionTemplates.escapeHtml(f.key)}">Reset</button>` : ''}
+                    </div>
+                  </div>
+                  <div class="sc-logo-stage">
+                    <div class="sc-logo-preview-wrap">
+                      ${isLogoInjected
+                        ? `<img src="${SessionTemplates.escapeHtml(activeLogo)}" alt="Session Logo" class="sc-logo-preview-img" />`
+                        : `<span style="font-size:11px;color:var(--text-muted);">${SessionTemplates.escapeHtml(f.defaultLabel || 'Default Logo')}</span>`
+                      }
+                    </div>
+                    <div>
+                      <input type="file" accept="image/*" class="sc-logo-file-inp" data-sc-file-key="${SessionTemplates.escapeHtml(f.key)}" style="display:none;" />
+                      <button type="button" class="sc-btn-sm ${isLogoInjected ? 'sc-btn-green' : 'sc-btn-amber'}" data-sc-upload-trigger="${SessionTemplates.escapeHtml(f.key)}">📤 Upload</button>
+                    </div>
+                  </div>
+                  <div style="font-size:10px;color:var(--text-muted);">Uploaded logos:</div>
+                  <div class="sc-logo-library">${chipsHtml}</div>
+                  ${f.description ? `<div class="sc-field-hint">${SessionTemplates.escapeHtml(f.description)}</div>` : ''}
+                </div>
+              `;
+            }
+
+            if (textFields.length) {
+              for (const f of textFields) {
+                const curVal = currentValues[f.key] || '';
+                const isInjected = !!(curVal && String(curVal).trim());
+                const maskedPreview = (f.type === 'masked_email' && isInjected) ? maskEmailPreview(curVal) : '';
+                html += `
+                  <div class="sc-card ${isInjected ? 'is-injected' : ''}">
+                    <div class="sc-field-hdr">
+                      <span class="sc-field-lbl">${SessionTemplates.escapeHtml(f.label)}</span>
+                      <div class="sc-hdr-actions">
+                        <span class="sc-status-pill ${isInjected ? 'injected' : ''}">${isInjected ? '✓ Injected' : `Default: ${SessionTemplates.escapeHtml(f.defaultLabel || 'None')}`}</span>
+                        ${isInjected ? `<button type="button" class="sc-btn-reset" data-sc-reset-key="${SessionTemplates.escapeHtml(f.key)}">Reset</button>` : ''}
+                      </div>
+                    </div>
+                    <div class="sc-input-row">
+                      <input type="text" class="sc-input ${isInjected ? 'is-injected' : ''}" data-sc-text-key="${SessionTemplates.escapeHtml(f.key)}" data-sc-field-type="${SessionTemplates.escapeHtml(f.type)}" placeholder="${SessionTemplates.escapeHtml(f.placeholder || '')}" maxlength="${f.maxLength || 120}" value="${SessionTemplates.escapeHtml(curVal)}" />
+                      <button type="button" class="sc-btn-sm ${isInjected ? 'sc-btn-green' : 'sc-btn-amber'}" data-sc-save-key="${SessionTemplates.escapeHtml(f.key)}">${isInjected ? 'Update' : 'Apply'}</button>
+                    </div>
+                    ${f.type === 'masked_email' ? `<div class="sc-preview-pill" data-sc-masked-preview="${SessionTemplates.escapeHtml(f.key)}" style="${maskedPreview ? '' : 'display:none;'}">👁 Shown on page as: <strong>${SessionTemplates.escapeHtml(maskedPreview)}</strong></div>` : ''}
+                    ${f.description ? `<div class="sc-field-hint">${SessionTemplates.escapeHtml(f.description)}</div>` : ''}
+                  </div>
+                `;
+              }
+            }
+
+            const hasAny = Object.values(currentValues).some(v => v && String(v).trim());
+            html += `
+              <div class="sc-footer-bar">
+                <span style="font-size:10px;color:var(--text-muted);">Scoped to session ${SessionTemplates.escapeHtml(String(s.id).slice(0, 8))}…</span>
+                ${hasAny ? '<button type="button" id="sc-reset-all-btn" class="sc-btn-reset" style="padding:5px 10px;font-size:10.5px;">↺ Reset All</button>' : ''}
+              </div>
+            `;
+
+            scFieldsWrap.innerHTML = html;
+            updateBadge();
+
+            // Bind logo chip selection
+            scFieldsWrap.querySelectorAll('[data-sc-logo-url]').forEach(btn => {
+              btn.addEventListener('click', async () => {
+                const key = btn.getAttribute('data-sc-logo-key');
+                const url = btn.getAttribute('data-sc-logo-url');
+                try {
+                  const res = await window.ALPApi.updateSessionCustomizations(s.id, { [key]: url });
+                  currentValues = res.values || {};
+                  renderCustomPanel();
+                  refreshNotifBell();
+                  window.showToast('✅ Custom logo applied to this session', 'success');
+                } catch (e) {
+                  window.showToast('Failed to apply logo: ' + e.message, 'error');
+                }
+              });
+            });
+
+            // Bind logo library delete buttons
+            scFieldsWrap.querySelectorAll('[data-sc-logo-del]').forEach(btn => {
+              btn.addEventListener('click', async (ev) => {
+                ev.stopPropagation();
+                const assetId = btn.getAttribute('data-sc-logo-del');
+                const assetUrl = btn.getAttribute('data-sc-logo-del-url');
+                const key = btn.getAttribute('data-sc-logo-key');
+                try {
+                  await window.ALPApi.deleteSessionCustomLogo(assetId);
+                  if (key && currentValues[key] === assetUrl) {
+                    const resetRes = await window.ALPApi.resetSessionCustomizations(s.id, key);
+                    currentValues = resetRes.values || {};
+                  }
+                  const libRes = await window.ALPApi.getSessionCustomLogos();
+                  logoAssets = libRes.logos || [];
+                  renderCustomPanel();
+                  refreshNotifBell();
+                  window.showToast('🗑 Uploaded logo deleted', 'info');
+                } catch (e) {
+                  window.showToast('Failed to delete logo: ' + e.message, 'error');
+                }
+              });
+            });
+
+            // Bind logo upload button + file input
+            scFieldsWrap.querySelectorAll('[data-sc-upload-trigger]').forEach(btn => {
+              const key = btn.getAttribute('data-sc-upload-trigger');
+              const fileInp = scFieldsWrap.querySelector(`[data-sc-file-key="${CSS.escape(key)}"]`);
+              btn.addEventListener('click', () => fileInp && fileInp.click());
+              if (fileInp) {
+                fileInp.addEventListener('change', async () => {
+                  const file = fileInp.files && fileInp.files[0];
+                  if (!file) return;
+                  btn.disabled = true;
+                  btn.textContent = '⏳ Uploading…';
+                  try {
+                    const upRes = await window.ALPApi.uploadSessionCustomLogo(file, file.name);
+                    const logoUrl = upRes.logo && upRes.logo.url;
+                    if (logoUrl) {
+                      const upd = await window.ALPApi.updateSessionCustomizations(s.id, { [key]: logoUrl });
+                      currentValues = upd.values || {};
+                    }
+                    const libRes = await window.ALPApi.getSessionCustomLogos();
+                    logoAssets = libRes.logos || [];
+                    renderCustomPanel();
+                    refreshNotifBell();
+                    window.showToast('✅ Custom logo uploaded & applied to session', 'success');
+                  } catch (e) {
+                    window.showToast('Logo upload failed: ' + e.message, 'error');
+                    btn.disabled = false;
+                    btn.textContent = '📤 Upload';
+                  }
+                });
+              }
+            });
+
+            // Bind text Apply buttons, Enter key & live masked-email preview
+            scFieldsWrap.querySelectorAll('[data-sc-save-key]').forEach(btn => {
+              const key = btn.getAttribute('data-sc-save-key');
+              const inp = scFieldsWrap.querySelector(`[data-sc-text-key="${CSS.escape(key)}"]`);
+              const doSave = async () => {
+                const val = inp ? inp.value.trim() : '';
+                try {
+                  const res = await window.ALPApi.updateSessionCustomizations(s.id, { [key]: val });
+                  currentValues = res.values || {};
+                  renderCustomPanel();
+                  refreshNotifBell();
+                  window.showToast(val ? '✅ Customization injected into session' : '↺ Restored default value', 'success');
+                } catch (e) {
+                  window.showToast('Failed to save customization: ' + e.message, 'error');
+                }
+              };
+              btn.addEventListener('click', doSave);
+              if (inp) {
+                inp.addEventListener('input', () => {
+                  if (inp.getAttribute('data-sc-field-type') === 'masked_email') {
+                    const prevEl = scFieldsWrap.querySelector(`[data-sc-masked-preview="${CSS.escape(key)}"]`);
+                    if (prevEl) {
+                      const masked = maskEmailPreview(inp.value);
+                      if (masked) {
+                        prevEl.style.display = '';
+                        const strongEl = prevEl.querySelector('strong');
+                        if (strongEl) strongEl.textContent = masked;
+                      } else {
+                        prevEl.style.display = 'none';
+                      }
+                    }
+                  }
+                });
+                inp.addEventListener('keydown', (ev) => {
+                  if (ev.key === 'Enter') { ev.preventDefault(); doSave(); }
+                });
+              }
+            });
+
+            // Bind per-field Reset buttons
+            scFieldsWrap.querySelectorAll('[data-sc-reset-key]').forEach(btn => {
+              btn.addEventListener('click', async () => {
+                const key = btn.getAttribute('data-sc-reset-key');
+                try {
+                  const res = await window.ALPApi.resetSessionCustomizations(s.id, key);
+                  currentValues = res.values || {};
+                  renderCustomPanel();
+                  refreshNotifBell();
+                  window.showToast('↺ Restored default for this session', 'success');
+                } catch (e) {
+                  window.showToast('Failed to reset: ' + e.message, 'error');
+                }
+              });
+            });
+
+            // Bind Reset All
+            const resetAllBtn = scFieldsWrap.querySelector('#sc-reset-all-btn');
+            if (resetAllBtn) {
+              resetAllBtn.addEventListener('click', async () => {
+                try {
+                  const res = await window.ALPApi.resetSessionCustomizations(s.id);
+                  currentValues = res.values || {};
+                  renderCustomPanel();
+                  refreshNotifBell();
+                  window.showToast('↺ All customizations cleared for this session', 'success');
+                } catch (e) {
+                  window.showToast('Failed to clear customizations: ' + e.message, 'error');
+                }
+              });
+            }
+          };
+
+          try {
+            const [custRes, logosRes] = await Promise.all([
+              window.ALPApi.getSessionCustomizations(s.id),
+              window.ALPApi.getSessionCustomLogos().catch(() => ({ logos: [] }))
+            ]);
+            currentSchema = custRes.schema || { fields: [] };
+            currentValues = custRes.values || {};
+            logoAssets = logosRes.logos || [];
+            renderCustomPanel();
+          } catch (e) {
+            scFieldsWrap.innerHTML = `<div style="font-size:11px;color:var(--color-danger);">Failed to load customizations: ${SessionTemplates.escapeHtml(e.message || '')}</div>`;
+          }
+        })();
+      }
 
       // Inject panel toggle
       const injectToggle = panel.querySelector('#inject-panel-toggle');
