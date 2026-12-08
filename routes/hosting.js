@@ -218,25 +218,75 @@ router.post('/test/cloudflare', async (req, res) => {
     const db  = getAdapter();
     const cfg = await loadDbConfig(db);
 
-    const token = eff(cfg.cloudflare_token, process.env.CLOUDFLARE_API_TOKEN);
+    const token  = eff(cfg.cloudflare_token, process.env.CLOUDFLARE_API_TOKEN).trim();
+    const email  = eff(cfg.cloudflare_email, process.env.CLOUDFLARE_API_EMAIL).trim();
+    const acctId = eff(cfg.cloudflare_account_id, process.env.CLOUDFLARE_ACCOUNT_ID).trim();
     if (!token) return res.json({ ok: false, error: 'Cloudflare API Token is not configured' });
+
+    const isGlobalKey = !!email && /^[a-f0-9]{37}$/i.test(token);
+    const headers = isGlobalKey
+      ? { 'X-Auth-Key': token, 'X-Auth-Email': email, 'Content-Type': 'application/json' }
+      : { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+    if (isGlobalKey) {
+      const { data } = await httpsGet({
+        hostname: 'api.cloudflare.com',
+        path:     '/client/v4/user',
+        method:   'GET',
+        headers,
+      });
+      if (!data.success) {
+        const msg = data.errors?.[0]?.message || 'Global API key verification failed';
+        return res.json({ ok: false, error: msg });
+      }
+      return res.json({ ok: true, status: 'active', token_type: 'global_key' });
+    }
 
     const { data } = await httpsGet({
       hostname: 'api.cloudflare.com',
       path:     '/client/v4/user/tokens/verify',
       method:   'GET',
-      headers:  {
-        Authorization:  `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
+      headers,
     });
 
-    if (!data.success) {
-      const msg = data.errors?.[0]?.message || 'Token verification failed';
-      return res.json({ ok: false, error: msg });
+    if (data.success) {
+      return res.json({ ok: true, status: data.result?.status, token_id: data.result?.id, token_type: 'user' });
     }
 
-    res.json({ ok: true, status: data.result?.status, token_id: data.result?.id });
+    // Account-owned tokens reject /user/tokens/verify with 1000 Invalid API Token;
+    // verify against /accounts and /accounts/:id/tokens/verify instead.
+    const { data: acctsData } = await httpsGet({
+      hostname: 'api.cloudflare.com',
+      path:     '/client/v4/accounts?per_page=10',
+      method:   'GET',
+      headers,
+    });
+
+    const accounts = Array.isArray(acctsData?.result) ? acctsData.result : [];
+    if (acctsData?.success && accounts.length > 0) {
+      const target = (acctId && accounts.find(a => a.id === acctId)) || accounts[0];
+      let verifyResult = null;
+      try {
+        const { data: acctVerify } = await httpsGet({
+          hostname: 'api.cloudflare.com',
+          path:     `/client/v4/accounts/${encodeURIComponent(target.id)}/tokens/verify`,
+          method:   'GET',
+          headers,
+        });
+        if (acctVerify?.success) verifyResult = acctVerify.result;
+      } catch { /* non-fatal */ }
+      return res.json({
+        ok: true,
+        status: verifyResult?.status || 'active',
+        token_id: verifyResult?.id || null,
+        token_type: 'account',
+        account_id: target.id,
+        account_name: target.name || null,
+      });
+    }
+
+    const msg = data.errors?.[0]?.message || 'Token verification failed';
+    res.json({ ok: false, error: msg });
   } catch (err) {
     res.json({ ok: false, error: err.message });
   }

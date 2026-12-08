@@ -15,17 +15,24 @@ const https = require('https');
 
 function isDryRun() { return process.env.DOMAIN_DRY_RUN === 'true'; }
 
+function buildAuthHeaders(token, email) {
+  const cleanToken = String(token || '').trim();
+  const cleanEmail = String(email || '').trim();
+  // Cloudflare Global API Keys are 37-char hex; 40+ char API tokens (user or
+  // account-owned) must always use Bearer auth even if an email is configured.
+  const isGlobalKey = !!cleanEmail && /^[a-f0-9]{37}$/i.test(cleanToken);
+  return isGlobalKey
+    ? { 'X-Auth-Key': cleanToken, 'X-Auth-Email': cleanEmail, 'Content-Type': 'application/json' }
+    : { Authorization: `Bearer ${cleanToken}`, 'Content-Type': 'application/json' };
+}
+
 function cfRaw(method, path, body = null) {
-  const token = process.env.CLOUDFLARE_API_TOKEN;
+  const token = String(process.env.CLOUDFLARE_API_TOKEN || '').trim();
   if (!token) return Promise.reject(new Error('CLOUDFLARE_API_TOKEN not set'));
 
   return new Promise((resolve, reject) => {
     const bodyStr = body ? JSON.stringify(body) : null;
-    const email = process.env.CLOUDFLARE_API_EMAIL;
-    // Support both scoped API token (Bearer) and Global API Key (X-Auth-Key + X-Auth-Email)
-    const headers = email
-      ? { 'X-Auth-Key': token, 'X-Auth-Email': email, 'Content-Type': 'application/json' }
-      : { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const headers = buildAuthHeaders(token, process.env.CLOUDFLARE_API_EMAIL);
     if (bodyStr) headers['Content-Length'] = Buffer.byteLength(bodyStr);
 
     const req = https.request(
@@ -38,12 +45,17 @@ function cfRaw(method, path, body = null) {
             const parsed = JSON.parse(raw);
             if (!parsed.success) {
               const msg = (parsed.errors || []).map(e => e.message).join('; ') || 'Cloudflare API error';
-              reject(new Error(msg));
+              const err = new Error(msg);
+              err.status = res.statusCode;
+              err.cfCodes = (parsed.errors || []).map(e => e.code);
+              reject(err);
             } else {
               resolve(parsed); // full object: { result, result_info, ... }
             }
           } catch {
-            reject(new Error('Invalid Cloudflare API response'));
+            const err = new Error('Invalid Cloudflare API response');
+            err.status = res.statusCode;
+            reject(err);
           }
         });
       }
@@ -59,11 +71,29 @@ async function cf(method, path, body = null) {
   return resp.result;
 }
 
-// Simple exponential-backoff retry for transient failures
+// Resolve a valid Cloudflare account ID for the active credentials so
+// account-owned / organization tokens always send `account: { id }` on POST /zones.
+async function resolveAccountId() {
+  const configured = String(process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+  try {
+    const accounts = await cf('GET', '/accounts?per_page=50');
+    if (Array.isArray(accounts) && accounts.length > 0) {
+      if (configured && accounts.some(a => a && a.id === configured)) {
+        return configured;
+      }
+      return accounts[0].id || configured || null;
+    }
+  } catch { /* fall through to configured ID if token lacks Account:Read */ }
+  return configured || null;
+}
+
+// Simple exponential-backoff retry for transient failures only
 async function withRetry(fn, retries = 3) {
   for (let i = 0; i < retries; i++) {
     try { return await fn(); } catch (err) {
-      if (i === retries - 1) throw err;
+      const isNonRetryableClientErr = err && typeof err.status === 'number'
+        && err.status >= 400 && err.status < 500 && err.status !== 429;
+      if (isNonRetryableClientErr || i === retries - 1) throw err;
       await new Promise(r => setTimeout(r, 1000 * Math.pow(2, i)));
     }
   }
@@ -71,16 +101,23 @@ async function withRetry(fn, retries = 3) {
 
 const CloudflareProvider = {
   isConfigured() {
-    return !!process.env.CLOUDFLARE_API_TOKEN;
+    return !!String(process.env.CLOUDFLARE_API_TOKEN || '').trim();
+  },
+
+  async resolveAccountId() {
+    return resolveAccountId();
   },
 
   async createZone(domain) {
     if (isDryRun()) {
       return { zoneId: `dry-zone-${domain.replace(/\./g, '-')}`, nameservers: ['ns1.dry-run.cf', 'ns2.dry-run.cf'] };
     }
+    const accountId = await resolveAccountId();
     return withRetry(async () => {
       try {
-        const result = await cf('POST', '/zones', { name: domain, jump_start: false });
+        const payload = { name: domain, type: 'full', jump_start: false };
+        if (accountId) payload.account = { id: accountId };
+        const result = await cf('POST', '/zones', payload);
         return { zoneId: result.id, nameservers: result.name_servers || [] };
       } catch (err) {
         // Idempotent: if the zone already exists in this CF account, adopt it
@@ -291,8 +328,8 @@ const CloudflareProvider = {
 
   async getZoneCount() {
     if (isDryRun()) return { count: 3, limit: 50 };
+    const accountId = await resolveAccountId();
     return withRetry(async () => {
-      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
       const qs = accountId ? `?account.id=${encodeURIComponent(accountId)}&per_page=1` : '?per_page=1';
       const resp = await cfRaw('GET', `/zones${qs}`);
       return {

@@ -65,6 +65,7 @@ const ALPCursor = (() => {
       @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
         .alp-cursor-active:not(.alp-cursor-touch-suspended),
         .alp-cursor-active:not(.alp-cursor-touch-suspended) * { cursor: none !important; }
+        .alp-cursor-active input:not([type]),
         .alp-cursor-active input[type="text"],
         .alp-cursor-active input[type="search"],
         .alp-cursor-active input[type="password"],

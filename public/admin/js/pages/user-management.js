@@ -178,7 +178,7 @@ const UserManagementPage = (() => {
           position:fixed; top:0; right:0; width:520px; max-width:100vw; height:100dvh;
           background:var(--bg-secondary);
           border-left:1px solid var(--border-primary);
-          z-index: 10500;
+          z-index: var(--z-drawer, 500);
           display:flex; flex-direction:column; overflow:hidden;
           transform:translateX(100%);
           transition:transform var(--duration-slow) var(--ease-out);
@@ -576,9 +576,11 @@ const UserManagementPage = (() => {
       if (btn) _togglePermExpand(btn.getAttribute('data-perm-expand'));
     };
     document.addEventListener('click', _docClickHandler);
-    // Escape key closes drawer too.
+    // Escape key closes drawer too (unless a modal, confirm dialog, or combobox popup is open above it).
     _docKeydownHandler = (e) => {
-      if (e.key === 'Escape' && _drawerUserId != null) closeDrawer();
+      if (e.key !== 'Escape' || _drawerUserId == null) return;
+      if (document.querySelector('.alp-modal-overlay, .alp-confirm-overlay, .alp-combo-panel.open')) return;
+      closeDrawer();
     };
     document.addEventListener('keydown', _docKeydownHandler);
 
@@ -971,7 +973,7 @@ const UserManagementPage = (() => {
       const p = document.getElementById('um-drawer-panel');
       if (!p || !p.classList.contains('open')) return;
       if (p.contains(e.target)) return;                      // click inside drawer → keep open
-      if (e.target.closest('.alp-modal, #um-drawer-overlay, .modal, .alp-toast')) return;
+      if (e.target.closest('.alp-modal, .alp-modal-overlay, .alp-confirm-modal, .alp-confirm-overlay, .alp-combo-panel, #um-drawer-overlay, .modal, .alp-toast')) return;
       // click inside a table row (row-click reopens the drawer) → don't fight it
       if (e.target.closest('[data-user-id]')) return;
       closeDrawer();
