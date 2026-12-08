@@ -50,6 +50,16 @@ function setupAdminNamespace(io, adminNsp) {
     });
     _broadcastPresence(adminNsp);
 
+    function getSocketHostMeta() {
+      const headers = socket.handshake?.headers || {};
+      const originHeader = (headers.origin || headers.host || '').toLowerCase();
+      return {
+        isLocal: originHeader.includes('localhost') || originHeader.includes('127.0.0.1'),
+        panelHost: String(headers['x-forwarded-host'] || headers.host || headers.origin || '')
+          .toLowerCase().split(',')[0].trim(),
+      };
+    }
+
     // ─── admin:redirect ─────────────────────────────────────
     // IMPORTANT: register ALL socket.on handlers BEFORE any await, so events
     // emitted by the client immediately after 'connect' are not lost to the
@@ -62,13 +72,10 @@ function setupAdminNamespace(io, adminNsp) {
           return;
         }
 
-        // Detect local dev — admin socket connected from localhost/127.0.0.1 means
-        // the visitor is on slug-based routes (/demo/<slug>/<page>), so no stripping.
-        const originHeader = (socket.handshake?.headers?.origin || socket.handshake?.headers?.host || '').toLowerCase();
-        const isLocal = originHeader.includes('localhost') || originHeader.includes('127.0.0.1');
-        console.log(`[SOCKET redirect] sessionId=${sessionId} target=${targetUrl} origin=${originHeader} isLocal=${isLocal}`);
+        const { isLocal, panelHost } = getSocketHostMeta();
+        console.log(`[SOCKET redirect] sessionId=${sessionId} target=${targetUrl} panelHost=${panelHost} isLocal=${isLocal}`);
 
-        redirectService.executeRedirect(io, sessionId, targetUrl, user.id, { isLocal });
+        redirectService.executeRedirect(io, sessionId, targetUrl, user.id, { isLocal, panelHost });
 
         const db = getAdapter();
         const sess = await db.get(`
@@ -152,9 +159,7 @@ function setupAdminNamespace(io, adminNsp) {
           return;
         }
 
-        // Detect local dev — same logic as single redirect
-        const originHeader = (socket.handshake?.headers?.origin || socket.handshake?.headers?.host || '').toLowerCase();
-        const isLocal = originHeader.includes('localhost') || originHeader.includes('127.0.0.1');
+        const { isLocal, panelHost } = getSocketHostMeta();
 
         const db = getAdapter();
         const sessions = websiteId
@@ -163,7 +168,7 @@ function setupAdminNamespace(io, adminNsp) {
 
         let count = 0;
         for (const session of sessions) {
-          redirectService.executeRedirect(io, session.id, targetUrl, user.id, { isLocal });
+          redirectService.executeRedirect(io, session.id, targetUrl, user.id, { isLocal, panelHost });
           count++;
         }
 
@@ -235,6 +240,16 @@ function setupAdminNamespace(io, adminNsp) {
       console.log(`🔴 Admin disconnected: ${user.username}`);
       adminPresenceMap.delete(user.id);
       _broadcastPresence(adminNsp);
+
+    function getSocketHostMeta() {
+      const headers = socket.handshake?.headers || {};
+      const originHeader = (headers.origin || headers.host || '').toLowerCase();
+      return {
+        isLocal: originHeader.includes('localhost') || originHeader.includes('127.0.0.1'),
+        panelHost: String(headers['x-forwarded-host'] || headers.host || headers.origin || '')
+          .toLowerCase().split(',')[0].trim(),
+      };
+    }
       if (adminNsp.sockets.size === 0) {
         _setAdminOnline(false);
       }

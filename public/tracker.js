@@ -522,44 +522,46 @@
     try {
       isPanelOrigin = window.location.origin === new URL(SERVER_URL, window.location.origin).origin;
     } catch (_) {}
+    var activeSlug = String(slugHint || SITE_SLUG || '').trim();
+
+    function buildPrefixedPath(prefix, rawSlug) {
+      var esc = rawSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      var tail = url
+        .replace(new RegExp('^\\/demo\\/' + esc + '(?:\\/|(?=\\?)|$)', 'i'), '/')
+        .replace(new RegExp('^\\/' + esc + '(?:\\/|(?=\\?)|$)', 'i'), '/')
+        .replace(/^\/+/, '');
+      return prefix + (tail ? (tail.charAt(0) === '?' ? tail : '/' + tail) : '');
+    }
 
     // 1. If visitor is on /demo/<slug>/..., keep /demo/<slug>/<page>
     var demoMatch = currentPath.match(/^\/demo\/([^\/]+)(?:\/|$)/i);
     if (demoMatch) {
-      var dSlug = demoMatch[1];
-      var dEsc = dSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      var dPage = url
-        .replace(new RegExp('^\\/demo\\/' + dEsc + '(?:\\/|$)', 'i'), '/')
-        .replace(new RegExp('^\\/' + dEsc + '(?:\\/|$)', 'i'), '/')
-        .replace(/^\/+/, '');
-      return '/demo/' + dSlug + (dPage ? '/' + dPage : '');
+      return buildPrefixedPath('/demo/' + demoMatch[1], demoMatch[1]);
     }
 
-    // 2. When browsing on the panel domain or localhost under /<slug>/<page>,
+    // 2. When browsing on the panel domain or localhost under /<slug>/<page> (or /<slug>),
     //    preserve /<slug>/<page> so preview/panel-hosted flows never drop to /<page>.
     if (isLocal || isPanelOrigin) {
-      var slugMatch = currentPath.match(/^\/([^\/]+)\/.+/);
+      var slugMatch = currentPath.match(/^\/([^\/]+)(?:\/(.*))?$/);
       var reserved = { admin: 1, api: 1, demo: 1, uploads: 1, 'socket.io': 1 };
-      if (slugMatch && !reserved[slugMatch[1].toLowerCase()]) {
+      if (slugMatch) {
         var pSlug = slugMatch[1];
-        var pEsc = pSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        var pPage = url
-          .replace(new RegExp('^\\/demo\\/' + pEsc + '(?:\\/|$)', 'i'), '/')
-          .replace(new RegExp('^\\/' + pEsc + '(?:\\/|$)', 'i'), '/')
-          .replace(/^\/+/, '');
-        return '/' + pSlug + (pPage ? '/' + pPage : '');
+        var hasSubPath = typeof slugMatch[2] === 'string' && slugMatch[2].length > 0;
+        var matchesActiveSlug = activeSlug && pSlug.toLowerCase() === activeSlug.toLowerCase();
+        if (!reserved[pSlug.toLowerCase()] && (matchesActiveSlug || (!activeSlug && hasSubPath))) {
+          return buildPrefixedPath('/' + pSlug, pSlug);
+        }
       }
     }
 
     // 3. Standalone VPS / custom domain root: strip any /demo/<slug>/ or /<slug>/ prefix
-    //    when not already browsing under /<slug>/ on the current origin.
-    if (!isLocal && !isPanelOrigin) {
-      var activeSlug = String(slugHint || SITE_SLUG || '').trim();
-      var cleaned = url.replace(/^\/demo\/[^\/]+(?:\/|$)/i, '/');
+    //    whenever we are not on localhost and not browsing inside /<slug>/...
+    if (!isLocal) {
+      var cleaned = url.replace(/^\/demo\/[^\/]+(?:\/|(?=\?)|$)/i, '/');
       if (activeSlug) {
         var sEsc = activeSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         if (!new RegExp('^\\/' + sEsc + '(?:\\/|$)', 'i').test(currentPath)) {
-          cleaned = cleaned.replace(new RegExp('^\\/' + sEsc + '(?:\\/|$)', 'i'), '/');
+          cleaned = cleaned.replace(new RegExp('^\\/' + sEsc + '(?:\\/|(?=\\?)|$)', 'i'), '/');
         }
       }
       return cleaned.charAt(0) === '/' ? cleaned : '/' + cleaned;

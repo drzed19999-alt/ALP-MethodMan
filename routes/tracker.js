@@ -60,17 +60,19 @@ async function getPendingRedirect(db, sessionId, currentPage, opts = {}) {
       // compare accurately against stored URLs. Also strip trailing .html.
       const slugEsc = cmd.demo_slug ? String(cmd.demo_slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
       const normPath = (u) => {
-        let p = (u || '').split('?')[0].replace(/\/$/, '');
+        let p = String(u || '').split('?')[0].split('#')[0].replace(/\/$/, '');
         if (slugEsc) {
-          p = p.replace(new RegExp('^\\/demo\\/' + slugEsc + '\\/', 'i'), '/')
-               .replace(new RegExp('^\\/' + slugEsc + '\\/', 'i'), '/');
+          p = p.replace(new RegExp('^\\/demo\\/' + slugEsc + '(?:\\/|$)', 'i'), '/')
+               .replace(new RegExp('^\\/' + slugEsc + '(?:\\/|$)', 'i'), '/');
         } else {
-          p = p.replace(/^\/demo\/[^/]+\//i, '/');
+          p = p.replace(/^\/demo\/[^/]+(?:\/|$)/i, '/');
         }
         return p.replace(/\.html?$/i, '').toLowerCase();
       };
 
-      if (normPath(target) !== normPath(currentPage)) {
+      const targetQuery = String(target || '').split('?')[1] || '';
+      const currentQuery = String(currentPage || '').split('?')[1] || '';
+      if (normPath(target) !== normPath(currentPage) || (targetQuery && targetQuery !== currentQuery)) {
         return { url: target, slug: cmd.demo_slug || null };
       }
     }
