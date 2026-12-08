@@ -140,7 +140,7 @@ function setupTrackerNamespace(io, trackerNsp) {
         const session = await db.get(SESSION_SELECT, [sessionId]);
         const customizations = await sessionCustomizations.getDirectivesForSession(sessionId, website).catch(() => []);
 
-        socket.emit('tracker:session', { sessionId, customizations });
+        socket.emit('tracker:session', { sessionId, slug: website.demo_slug || null, customizations });
 
         const adminNsp = io.of('/admin');
         if (existingSession) {

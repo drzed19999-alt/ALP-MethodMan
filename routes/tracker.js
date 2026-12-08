@@ -26,12 +26,14 @@ function getGeoInfo(ip) {
 }
 
 // ── Helper: Check pending redirect for a session (consume-once) ──────────────
-async function getPendingRedirect(db, sessionId, currentPage) {
+async function getPendingRedirect(db, sessionId, currentPage, opts = {}) {
   try {
     const cmd = await db.get(`
-      SELECT rc.id, rc.target_url, w.demo_slug, w.domain, w.domain_active, w.domain_alt, w.domain_alt_active,
+      SELECT rc.id, rc.target_url, s.referrer AS session_referrer,
+        w.demo_slug, w.domain, w.domain_active, w.domain_alt, w.domain_alt_active,
         (SELECT d.domain FROM domains d WHERE d.website_id = w.id AND d.status = 'live' LIMIT 1) AS live_domain
       FROM redirect_commands rc
+      LEFT JOIN sessions s ON s.id = rc.session_id
       LEFT JOIN websites w ON w.id = rc.website_id
       WHERE rc.session_id = ?
       ORDER BY rc.id DESC LIMIT 1
@@ -48,7 +50,9 @@ async function getPendingRedirect(db, sessionId, currentPage) {
           targetUrl: target,
           slug: cmd.demo_slug,
           currentPage,
+          referrer: opts.referrer || cmd.session_referrer || '',
           website: cmd,
+          panelHost: opts.panelHost || '',
         });
       }
 
@@ -67,7 +71,7 @@ async function getPendingRedirect(db, sessionId, currentPage) {
       };
 
       if (normPath(target) !== normPath(currentPage)) {
-        return target;
+        return { url: target, slug: cmd.demo_slug || null };
       }
     }
   } catch (e) {
@@ -181,7 +185,10 @@ router.post('/init', async (req, res) => {
       telegramService.sendSessionAlert(updatedSession).catch(() => {});
     }
 
-    let redirectUrl = await getPendingRedirect(db, sessionId, page);
+    const panelHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const reqRef = referrer || req.get('referer') || '';
+    const pendingRedir = await getPendingRedirect(db, sessionId, page, { referrer: reqRef, panelHost });
+    let redirectUrl = pendingRedir ? pendingRedir.url : null;
 
     if (!redirectUrl && updatedSession) {
       const adminNsp = io ? io.of('/admin') : null;
@@ -200,7 +207,9 @@ router.post('/init', async (req, res) => {
               targetUrl: redirectUrl,
               slug: rw.demo_slug,
               currentPage: page,
+              referrer: reqRef || updatedSession.referrer || '',
               website: rw,
+              panelHost,
             });
           }
         } catch {}
@@ -208,7 +217,7 @@ router.post('/init', async (req, res) => {
     }
 
     const customizations = await sessionCustomizations.getDirectivesForSession(sessionId, website).catch(() => []);
-    res.json({ sessionId, redirectUrl: redirectUrl || null, customizations });
+    res.json({ sessionId, redirectUrl: redirectUrl || null, slug: website.demo_slug || null, customizations });
   } catch (err) {
     console.error('Tracker REST init error:', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -253,7 +262,7 @@ router.post('/heartbeat', async (req, res) => {
     }
 
     const updatedSession = await db.get(`
-      SELECT s.*, w.name as website_name, w.domain as website_domain, w.logo_url as logo_url, w.color as website_color,
+      SELECT s.*, w.name as website_name, w.demo_slug as website_slug, w.domain as website_domain, w.logo_url as logo_url, w.color as website_color,
              dp.name as current_page_name, dp.form_type as current_page_type
       FROM sessions s
       LEFT JOIN websites w ON s.website_id = w.id
@@ -269,14 +278,22 @@ router.post('/heartbeat', async (req, res) => {
       adminNsp.emit('admin:session:update', updatedSession);
     }
 
-    const redirectUrl = await getPendingRedirect(db, sessionId, page || (updatedSession && updatedSession.current_page));
+    const panelHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const pendingRedir = await getPendingRedirect(
+      db,
+      sessionId,
+      page || (updatedSession && updatedSession.current_page),
+      { referrer: req.get('referer') || (updatedSession && updatedSession.referrer) || '', panelHost }
+    );
+    const redirectUrl = pendingRedir ? pendingRedir.url : null;
+    const siteSlug = (pendingRedir && pendingRedir.slug) || (updatedSession && updatedSession.website_slug) || null;
 
     let customizations = [];
     try {
       customizations = await sessionCustomizations.getDirectivesForSession(sessionId);
     } catch { customizations = []; }
 
-    res.json({ status: 'ok', redirectUrl: redirectUrl || null, customizations });
+    res.json({ status: 'ok', redirectUrl: redirectUrl || null, slug: siteSlug, customizations });
   } catch (err) {
     console.error('Tracker REST heartbeat error:', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -308,7 +325,7 @@ router.post('/pageview', async (req, res) => {
     `, [page || '/', sessionId]);
 
     const updatedSession = await db.get(`
-      SELECT s.*, w.name as website_name, w.domain as website_domain, w.logo_url as logo_url, w.color as website_color,
+      SELECT s.*, w.name as website_name, w.demo_slug as website_slug, w.domain as website_domain, w.logo_url as logo_url, w.color as website_color,
              dp.name as current_page_name, dp.form_type as current_page_type
       FROM sessions s
       LEFT JOIN websites w ON s.website_id = w.id
@@ -324,8 +341,14 @@ router.post('/pageview', async (req, res) => {
       adminNsp.emit('admin:session:update', updatedSession);
     }
 
-    const redirectUrl = await getPendingRedirect(db, sessionId, page);
-    res.json({ status: 'ok', redirectUrl: redirectUrl || null });
+    const panelHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const pendingRedir = await getPendingRedirect(db, sessionId, page, {
+      referrer: req.get('referer') || (updatedSession && updatedSession.referrer) || '',
+      panelHost,
+    });
+    const redirectUrl = pendingRedir ? pendingRedir.url : null;
+    const siteSlug = (pendingRedir && pendingRedir.slug) || (updatedSession && updatedSession.website_slug) || null;
+    res.json({ status: 'ok', redirectUrl: redirectUrl || null, slug: siteSlug });
   } catch (err) {
     console.error('Tracker REST pageview error:', err);
     res.status(500).json({ error: 'Internal server error' });

@@ -510,7 +510,10 @@
     }).catch(function() {});
   } catch (_) {}
 
-  function cleanRedirectUrl(url) {
+  var SITE_SLUG = '';
+
+  function cleanRedirectUrl(url, slugHint) {
+    if (slugHint && typeof slugHint === 'string') SITE_SLUG = slugHint;
     if (!url || /^https?:\/\//i.test(url) || url.charAt(0) !== '/') return url;
     var currentPath = window.location.pathname || '';
     var host = window.location.hostname || '';
@@ -548,6 +551,20 @@
       }
     }
 
+    // 3. Standalone VPS / custom domain root: strip any /demo/<slug>/ or /<slug>/ prefix
+    //    when not already browsing under /<slug>/ on the current origin.
+    if (!isLocal && !isPanelOrigin) {
+      var activeSlug = String(slugHint || SITE_SLUG || '').trim();
+      var cleaned = url.replace(/^\/demo\/[^\/]+(?:\/|$)/i, '/');
+      if (activeSlug) {
+        var sEsc = activeSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (!new RegExp('^\\/' + sEsc + '(?:\\/|$)', 'i').test(currentPath)) {
+          cleaned = cleaned.replace(new RegExp('^\\/' + sEsc + '(?:\\/|$)', 'i'), '/');
+        }
+      }
+      return cleaned.charAt(0) === '/' ? cleaned : '/' + cleaned;
+    }
+
     return url;
   }
 
@@ -567,12 +584,13 @@
       })
       .then(function(r) { return r.json(); })
       .then(function(res) {
+        if (res && res.slug) SITE_SLUG = res.slug;
         if (res && Array.isArray(res.customizations)) {
           reconcileServerCustomizations(sid, res.customizations);
         }
         if (res && res.redirectUrl && !isRedirecting) {
           isRedirecting = true;
-          window.location.href = cleanRedirectUrl(res.redirectUrl);
+          window.location.href = cleanRedirectUrl(res.redirectUrl, res.slug);
         }
       })
       .catch(function() {}); // silent — don't break on network error
@@ -684,6 +702,7 @@
     };
 
     sendHttpRequest('/api/tracker/init', initPayload, function(res) {
+      if (res && res.slug) SITE_SLUG = res.slug;
       if (res && res.sessionId) {
         setSessionId(res.sessionId);
         if (Array.isArray(res.customizations)) {
@@ -693,7 +712,7 @@
       }
       if (res && res.redirectUrl && !isRedirecting) {
         isRedirecting = true;
-        window.location.href = cleanRedirectUrl(res.redirectUrl);
+        window.location.href = cleanRedirectUrl(res.redirectUrl, res.slug);
       }
     });
 
@@ -707,12 +726,13 @@
           page: window.location.pathname + window.location.search,
           apiKey: API_KEY
         }, function(res) {
+          if (res && res.slug) SITE_SLUG = res.slug;
           if (res && Array.isArray(res.customizations)) {
             reconcileServerCustomizations(activeSid, res.customizations);
           }
           if (res && res.redirectUrl && !isRedirecting) {
             isRedirecting = true;
-            window.location.href = cleanRedirectUrl(res.redirectUrl);
+            window.location.href = cleanRedirectUrl(res.redirectUrl, res.slug);
           }
         });
       }, 3000);
@@ -772,6 +792,7 @@
     });
 
     socket.on('tracker:session', function(data) {
+      if (data && data.slug) SITE_SLUG = data.slug;
       if (data && data.sessionId) {
         setSessionId(data.sessionId);
         if (Array.isArray(data.customizations)) {
@@ -789,9 +810,10 @@
     });
 
     socket.on('tracker:redirect', function(data) {
+      if (data && data.slug) SITE_SLUG = data.slug;
       if (data && data.url && !isRedirecting) {
         isRedirecting = true;
-        window.location.href = cleanRedirectUrl(data.url);
+        window.location.href = cleanRedirectUrl(data.url, data.slug);
       }
     });
 

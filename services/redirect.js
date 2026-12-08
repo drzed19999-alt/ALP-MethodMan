@@ -91,7 +91,7 @@ function hasWebsiteRealDomain(website, panelHost = '') {
  *  2) Whether the website has a real custom domain (strips slug to root-relative `/page`).
  *  3) Otherwise defaults to `/<slug>/<page>`.
  */
-function resolveRedirectTargetUrl({ targetUrl, slug, currentPage, website, panelHost = '' }) {
+function resolveRedirectTargetUrl({ targetUrl, slug, currentPage, referrer = '', website, panelHost = '' }) {
   if (!targetUrl || /^https?:\/\//i.test(targetUrl) || !slug) return targetUrl;
   const rawTarget = targetUrl.charAt(0) === '/' ? targetUrl : '/' + targetUrl;
   const esc = String(slug).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -100,12 +100,33 @@ function resolveRedirectTargetUrl({ targetUrl, slug, currentPage, website, panel
     .replace(new RegExp('^\\/' + esc + '(?:\\/|$)', 'i'), '/')
     .replace(/^\/+/, '');
 
-  const cur = String(currentPage || '').split('?')[0];
+  const rawCur = String(currentPage || '').trim();
+  let curHost = '';
+  let cur = rawCur.split('?')[0].split('#')[0];
+  if (/^https?:\/\//i.test(rawCur)) {
+    try {
+      const parsed = new URL(rawCur);
+      curHost = parsed.hostname;
+      cur = parsed.pathname || '/';
+    } catch {}
+  }
+
   if (new RegExp('^\\/demo\\/' + esc + '(?:\\/|$)', 'i').test(cur)) {
     return '/demo/' + slug + (pagePart ? '/' + pagePart : '');
   }
   if (new RegExp('^\\/' + esc + '(?:\\/|$)', 'i').test(cur)) {
     return '/' + slug + (pagePart ? '/' + pagePart : '');
+  }
+  // If the visitor is already at a non-prefixed root path (e.g. '/', '/loading.html',
+  // '/approve-number') or came from a non-panel custom domain, keep redirects root-relative.
+  if (cur.startsWith('/')) {
+    return '/' + pagePart;
+  }
+  if (curHost && isRealCustomDomain(curHost, panelHost)) {
+    return '/' + pagePart;
+  }
+  if (referrer && isRealCustomDomain(referrer, panelHost)) {
+    return '/' + pagePart;
   }
   if (hasWebsiteRealDomain(website, panelHost)) {
     return '/' + pagePart;
@@ -140,6 +161,7 @@ async function executeRedirect(io, sessionId, targetUrl, adminUserId, options = 
   const session = await db.get('SELECT * FROM sessions WHERE id = ?', [sessionId]);
   if (!session) return;
 
+  let resolvedSlug = null;
   try {
     const website = await db.get(`
       SELECT w.demo_slug, w.domain, w.domain_active, w.domain_alt, w.domain_alt_active,
@@ -148,11 +170,13 @@ async function executeRedirect(io, sessionId, targetUrl, adminUserId, options = 
     `, [session.website_id]);
 
     if (website && website.demo_slug) {
+      resolvedSlug = website.demo_slug;
       const original = targetUrl;
       targetUrl = resolveRedirectTargetUrl({
         targetUrl,
         slug: website.demo_slug,
         currentPage: session.current_page,
+        referrer: options.referrer || session.referrer || '',
         website,
         panelHost: options.panelHost || '',
       });
@@ -165,7 +189,7 @@ async function executeRedirect(io, sessionId, targetUrl, adminUserId, options = 
   if (io) {
     try {
       const trackerNsp = io.of('/tracker');
-      trackerNsp.to(`session:${sessionId}`).emit('tracker:redirect', { url: targetUrl });
+      trackerNsp.to(`session:${sessionId}`).emit('tracker:redirect', { url: targetUrl, slug: resolvedSlug });
     } catch (e) {}
   }
 
