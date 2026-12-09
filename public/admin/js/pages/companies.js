@@ -293,7 +293,7 @@ const CompaniesPage = (() => {
               <div id="co-key-note" style="display:none;margin-top:8px;font-size:11.5px;color:#fbbf24;">
                 Note: <code>PUBLIC_COMPANIES_API_KEY</code> is enabled — pass header <code>X-API-Key</code> from Vite.
               </div>
-              <label class="co-modal-label" style="margin-top:12px;">Vite `.env` &amp; Starter Usage</label>
+              <label class="co-modal-label" style="margin-top:12px;">Vite <code>.env</code> &amp; Starter Usage</label>
               <pre class="co-code-block" id="co-vite-snippet"></pre>
               <p style="font-size:11.5px;color:var(--text-muted);margin-top:10px;">
                 Ready-to-drop React component + CSS are also saved in the repository under <code>integrations/vite-disclosure-monitor/</code>.
