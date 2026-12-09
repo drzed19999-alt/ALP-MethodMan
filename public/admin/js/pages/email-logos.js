@@ -34,7 +34,7 @@ const EmailLogosPage = (() => {
             <div class="ph" style="--ph-accent:#D4AF37;--ph-glow:rgba(212,175,55,0.45)">
               <div class="ph-eyebrow"><span class="ph-eyebrow-dot"></span>OPS · DYNAMIC BRANDING</div>
               <h1 class="ph-title"><span class="ph-title-glyph">✉</span><span class="ph-title-text">Email Logos</span></h1>
-              <p class="ph-sub">Assign a custom logo per email (or @domain.com) — when a visitor logs in with that email, the Microsoft logo changes automatically across the session.</p>
+              <p class="ph-sub">Assign a custom logo by email domain (everything after <code>@</code>, e.g. <code>@thermofisher.com</code>) — when a visitor logs in with any email at that domain, the Microsoft logo changes automatically.</p>
             </div>
           </div>
           <div class="header-actions">
@@ -45,15 +45,16 @@ const EmailLogosPage = (() => {
         <div class="el-layout">
           <div class="el-card el-form-card">
             <div class="el-card-hdr">
-              <h2 id="el-form-title">Add Email Logo</h2>
+              <h2 id="el-form-title">Add Domain Logo</h2>
               <button type="button" id="el-cancel-edit-btn" class="btn btn-outline btn-sm" style="display:none;">Cancel Edit</button>
             </div>
 
             <form id="el-rule-form" autocomplete="off">
               <div class="el-field">
-                <label for="el-email-input">Email or Domain Pattern</label>
-                <input type="text" id="el-email-input" class="form-input" placeholder="e.g. john@acme.com or @acme.com" required maxlength="160" />
-                <div class="el-hint">Exact emails (<code>john@acme.com</code>) take priority over domain rules (<code>@acme.com</code>).</div>
+                <label for="el-email-input">Email Domain (after @)</label>
+                <input type="text" id="el-email-input" class="form-input" placeholder="e.g. @thermofisher.com or thermofisher.com" required maxlength="160" />
+                <div id="el-domain-preview" class="el-norm-preview" style="display:none;"></div>
+                <div class="el-hint">Matches any login ending in this domain (for example <code>alice@thermofisher.com</code> or subdomains). Pasting a full email automatically keeps only the <code>@domain</code> part.</div>
               </div>
 
               <div class="el-field">
@@ -95,9 +96,9 @@ const EmailLogosPage = (() => {
 
           <div class="el-card el-list-card">
             <div class="el-list-hdr">
-              <h2>Configured Emails</h2>
+              <h2>Configured Domains</h2>
               <div class="el-search-wrap">
-                <input type="search" id="el-search-input" class="form-input" placeholder="Search email or label…" />
+                <input type="search" id="el-search-input" class="form-input" placeholder="Search domain or label…" />
               </div>
             </div>
             <div id="el-rules-list" class="el-rules-list">
@@ -159,6 +160,19 @@ const EmailLogosPage = (() => {
             font-size: 11px;
             color: var(--text-muted);
             line-height: 1.4;
+          }
+          .el-norm-preview {
+            margin-top: 6px;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 9px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-family: var(--font-mono);
+            background: rgba(16, 185, 129, 0.12);
+            color: #34d399;
+            border: 1px solid rgba(16, 185, 129, 0.28);
           }
           .el-logo-stage {
             display: flex;
@@ -336,6 +350,28 @@ const EmailLogosPage = (() => {
     `;
   }
 
+  function _normalizeDomainPreview(raw) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean || /\s/.test(clean)) return '';
+    const at = clean.lastIndexOf('@');
+    const host = at !== -1 ? clean.slice(at + 1) : clean;
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) return '';
+    return '@' + host;
+  }
+
+  function _updateDomainPreview(raw) {
+    const el = document.getElementById('el-domain-preview');
+    if (!el) return;
+    const norm = _normalizeDomainPreview(raw);
+    if (norm) {
+      el.textContent = `Matches any *${norm}`;
+      el.style.display = '';
+    } else {
+      el.textContent = '';
+      el.style.display = 'none';
+    }
+  }
+
   function _updatePreview(url) {
     const box = document.getElementById('el-preview-box');
     if (!box) return;
@@ -384,9 +420,9 @@ const EmailLogosPage = (() => {
     const form = document.getElementById('el-rule-form');
     if (form) form.reset();
     const title = document.getElementById('el-form-title');
-    if (title) title.textContent = 'Add Email Logo';
+    if (title) title.textContent = 'Add Domain Logo';
     const submitBtn = document.getElementById('el-submit-btn');
-    if (submitBtn) submitBtn.textContent = '➕ Save Email Logo';
+    if (submitBtn) submitBtn.textContent = '➕ Save Domain Logo';
     const cancelBtn = document.getElementById('el-cancel-edit-btn');
     if (cancelBtn) cancelBtn.style.display = 'none';
     const globalWrap = document.getElementById('el-global-wrap');
@@ -394,6 +430,7 @@ const EmailLogosPage = (() => {
     if (globalWrap) globalWrap.style.display = _canManageGlobal ? '' : 'none';
     if (globalCb) globalCb.checked = true;
     _updatePreview('');
+    _updateDomainPreview('');
   }
 
   function _startEdit(rule) {
@@ -412,10 +449,11 @@ const EmailLogosPage = (() => {
     if (labelInp) labelInp.value = rule.label || '';
     if (urlInp) urlInp.value = rule.logo_url || '';
     if (title) title.textContent = `Edit ${rule.email}`;
-    if (submitBtn) submitBtn.textContent = '💾 Update Email Logo';
+    if (submitBtn) submitBtn.textContent = '💾 Update Domain Logo';
     if (cancelBtn) cancelBtn.style.display = '';
     if (globalWrap) globalWrap.style.display = 'none';
     _updatePreview(rule.logo_url || '');
+    _updateDomainPreview(rule.email || '');
     if (emailInp) emailInp.focus();
   }
 
@@ -439,8 +477,8 @@ const EmailLogosPage = (() => {
 
     if (!filtered.length) {
       listEl.innerHTML = `<div class="el-empty">${_rules.length
-        ? 'No email logo rules match your search.'
-        : 'No email logos yet. Add an email and upload its logo on the left to swap the Microsoft logo automatically on login.'}</div>`;
+        ? 'No domain rules match your search.'
+        : 'No email domains yet. Add a domain like @thermofisher.com and upload its logo on the left to swap the Microsoft logo automatically on login.'}</div>`;
       return;
     }
 
@@ -451,8 +489,11 @@ const EmailLogosPage = (() => {
       const scopeBadge = r.owner_id == null
         ? '<span class="el-scope-badge global">Global · All Sites</span>'
         : (r.owner_username ? `<span class="el-scope-badge">Owner: ${esc(r.owner_username)}</span>` : '');
-      const kindBadge = String(r.email || '').startsWith('@')
-        ? '<span class="el-scope-badge">Domain Rule</span>'
+      const rawRule = String(r.email || '').trim().toLowerCase();
+      const atPos = rawRule.lastIndexOf('@');
+      const domSuffix = atPos !== -1 ? rawRule.slice(atPos) : '';
+      const kindBadge = domSuffix
+        ? `<span class="el-scope-badge">Matches *${esc(domSuffix)}</span>`
         : '';
 
       return `
@@ -490,8 +531,8 @@ const EmailLogosPage = (() => {
         if (!found) return;
         const confirmed = window.ALPConfirm
           ? await window.ALPConfirm.show({
-              title: 'Delete Email Logo Rule',
-              message: `Remove custom logo rule for "${found.email}"?`,
+              title: 'Delete Domain Logo Rule',
+              message: `Remove custom logo rule for domain "${found.email}"?`,
               confirmText: 'Delete',
               danger: true
             })
@@ -539,10 +580,15 @@ const EmailLogosPage = (() => {
 
     const uploadBtn = document.getElementById('el-upload-btn');
     const fileInp = document.getElementById('el-file-input');
+    const emailInp = document.getElementById('el-email-input');
     const urlInp = document.getElementById('el-url-input');
     const cancelBtn = document.getElementById('el-cancel-edit-btn');
     const searchInp = document.getElementById('el-search-input');
     const form = document.getElementById('el-rule-form');
+
+    if (emailInp) {
+      emailInp.addEventListener('input', () => _updateDomainPreview(emailInp.value));
+    }
 
     if (uploadBtn && fileInp) {
       uploadBtn.addEventListener('click', () => fileInp.click());
@@ -590,7 +636,7 @@ const EmailLogosPage = (() => {
         const submitBtn = document.getElementById('el-submit-btn');
 
         if (!email) {
-          window.showToast('Enter an email address or @domain.com', 'warning');
+          window.showToast('Enter an email domain like @thermofisher.com', 'warning');
           return;
         }
         if (!_selectedFile && !logoUrl) {

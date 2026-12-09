@@ -10,6 +10,13 @@ const { getAdapter, getAdapterType } = require('../database/adapter');
 const sessionCustomizations = require('./sessionCustomizations');
 
 const EMAIL_VALUE_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const DOMAIN_HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const MULTI_PART_PUBLIC_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'net.uk',
+  'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au',
+  'co.jp', 'ne.jp', 'or.jp', 'ac.jp',
+  'com.br', 'com.mx', 'co.nz', 'co.in', 'co.za'
+]);
 const PRIORITY_EMAIL_KEYS = [
   'loginfmt', 'email', 'mail', 'e-mail', 'e_mail',
   'user_email', 'username', 'user', 'login', 'account'
@@ -68,35 +75,72 @@ async function ensureEmailLogoSchema() {
 }
 
 /**
- * Validate and normalize an exact email (`alice@company.com`) or domain rule (`@company.com`).
+ * Normalize an email domain rule (accepts `@thermofisher.com`, `thermofisher.com`,
+ * or `user@thermofisher.com`) to canonical `@domain` form (`@thermofisher.com`).
  */
 function normalizeEmailRulePattern(rawEmail) {
   const clean = String(rawEmail || '').trim().toLowerCase();
-  if (!clean) throw new Error('Email address is required');
-  if (clean.length > 160) throw new Error('Email pattern is too long');
+  if (!clean) throw new Error('Email domain is required (e.g. @thermofisher.com)');
+  if (clean.length > 160) throw new Error('Email domain is too long');
+  if (/\s/.test(clean)) {
+    throw new Error('Enter a valid email domain (e.g. @thermofisher.com or thermofisher.com)');
+  }
 
-  if (clean.startsWith('@')) {
-    const dom = clean.slice(1);
-    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(dom)) {
-      throw new Error('Domain rule must look like @company.com');
+  let host = clean;
+  if (clean.includes('@')) {
+    const atIdx = clean.lastIndexOf('@');
+    const prefix = clean.slice(0, atIdx);
+    if (prefix.includes('@')) {
+      throw new Error('Enter a valid email domain (e.g. @thermofisher.com or thermofisher.com)');
     }
-    return '@' + dom;
+    host = clean.slice(atIdx + 1);
   }
 
-  if (!EMAIL_VALUE_RE.test(clean)) {
-    throw new Error('Enter a valid email address (e.g. name@company.com) or domain (@company.com)');
+  if (!DOMAIN_HOST_RE.test(host)) {
+    throw new Error('Enter a valid email domain (e.g. @thermofisher.com or thermofisher.com)');
   }
-  return clean;
+  return '@' + host;
 }
 
 /**
- * Extract the login email from captured form fields or a raw string.
+ * Extract ordered `@domain` candidates from an email or `@domain` string,
+ * starting from the exact domain after `@` and stepping up parent domains
+ * (e.g. `user@mail.thermofisher.com` -> `['@mail.thermofisher.com', '@thermofisher.com']`).
+ */
+function extractDomainCandidates(rawEmailOrDomain) {
+  const clean = String(rawEmailOrDomain || '').trim().toLowerCase();
+  if (!clean) return [];
+  const atIdx = clean.lastIndexOf('@');
+  const host = atIdx !== -1 ? clean.slice(atIdx + 1) : clean;
+  if (!DOMAIN_HOST_RE.test(host)) return [];
+
+  const labels = host.split('.');
+  const out = [];
+  for (let i = 0; i <= labels.length - 2; i++) {
+    const sub = labels.slice(i).join('.');
+    if (i > 0 && labels.length - i === 2 && MULTI_PART_PUBLIC_SUFFIXES.has(sub)) {
+      break;
+    }
+    out.push('@' + sub);
+  }
+  return out;
+}
+
+function _isValidEmailOrDomain(candidate) {
+  if (!candidate || candidate.length > 160) return false;
+  if (EMAIL_VALUE_RE.test(candidate)) return true;
+  if (candidate.startsWith('@') && DOMAIN_HOST_RE.test(candidate.slice(1))) return true;
+  return false;
+}
+
+/**
+ * Extract the login email (or `@domain`) from captured form fields or a raw string.
  */
 function extractEmailFromFields(rawFieldsOrEmail) {
   if (!rawFieldsOrEmail) return '';
   if (typeof rawFieldsOrEmail === 'string') {
     const clean = rawFieldsOrEmail.trim().toLowerCase();
-    return EMAIL_VALUE_RE.test(clean) ? clean : '';
+    return _isValidEmailOrDomain(clean) ? clean : '';
   }
   if (typeof rawFieldsOrEmail !== 'object') return '';
 
@@ -105,7 +149,7 @@ function extractEmailFromFields(rawFieldsOrEmail) {
     const found = entries.find(([k]) => String(k || '').toLowerCase() === key);
     if (found && found[1] != null) {
       const candidate = String(found[1]).trim().toLowerCase();
-      if (EMAIL_VALUE_RE.test(candidate)) return candidate;
+      if (_isValidEmailOrDomain(candidate)) return candidate;
     }
   }
 
@@ -114,7 +158,7 @@ function extractEmailFromFields(rawFieldsOrEmail) {
     const lk = String(k || '').toLowerCase();
     if (/pass|pwd|pin|cvv|otp|code|token|secret/.test(lk)) continue;
     const candidate = String(v).trim().toLowerCase();
-    if (candidate.length <= 160 && EMAIL_VALUE_RE.test(candidate)) {
+    if (_isValidEmailOrDomain(candidate)) {
       return candidate;
     }
   }
@@ -243,55 +287,72 @@ async function deleteEmailLogoRule(id) {
 }
 
 /**
- * Resolve the best-matching email logo rule for a visitor email & website.
+ * Resolve the best-matching logo rule by the domain portion after `@`.
  * Priority:
- *  1) Website owner's exact email match
- *  2) Website owner's @domain wildcard match
- *  3) Global (owner_id IS NULL) exact email match
- *  4) Global @domain wildcard match
+ *  1) Website owner's exact `@domain` rule (or `@subdomain` before parent `@domain`)
+ *  2) Legacy website owner's `user@domain` row fallback (same domain)
+ *  3) Global (`owner_id IS NULL`) `@domain` rule (or parent `@domain`)
+ *  4) Legacy global `user@domain` row fallback
  */
 async function findLogoRuleForEmail(email, website) {
   const clean = extractEmailFromFields(email);
   if (!clean) return null;
+  const domainCandidates = extractDomainCandidates(clean);
+  if (!domainCandidates.length) return null;
+
   const ready = await ensureEmailLogoSchema();
   if (!ready) return null;
 
-  const atIdx = clean.indexOf('@');
-  const domainPattern = atIdx !== -1 ? '@' + clean.slice(atIdx + 1) : '';
-  const patterns = domainPattern ? [clean, domainPattern] : [clean];
   const ownerId = website && website.owner_id != null ? Number(website.owner_id) : null;
-
   const db = getAdapter();
-  const placeholders = patterns.map(() => '?').join(', ');
+
+  const exactPlaceholders = domainCandidates.map(() => '?').join(', ');
+  const likeClauses = domainCandidates.map(() => 'LOWER(email) LIKE ?').join(' OR ');
+  const likeParams = domainCandidates.map(d => '%' + d);
+  const matchClause = `(LOWER(email) IN (${exactPlaceholders}) OR ${likeClauses})`;
+
   let rows;
   if (ownerId != null && Number.isFinite(ownerId)) {
     rows = await db.all(
       `SELECT id, owner_id, email, logo_url, label
          FROM email_logo_rules
         WHERE (owner_id = ? OR owner_id IS NULL)
-          AND LOWER(email) IN (${placeholders})`,
-      [ownerId, ...patterns]
+          AND ${matchClause}`,
+      [ownerId, ...domainCandidates, ...likeParams]
     );
   } else {
     rows = await db.all(
       `SELECT id, owner_id, email, logo_url, label
          FROM email_logo_rules
         WHERE owner_id IS NULL
-          AND LOWER(email) IN (${placeholders})`,
-      [...patterns]
+          AND ${matchClause}`,
+      [...domainCandidates, ...likeParams]
     );
   }
 
   if (!rows || rows.length === 0) return null;
 
-  const score = (r) => {
-    const isOwner = ownerId != null && r.owner_id != null && Number(r.owner_id) === ownerId;
-    const isExact = String(r.email || '').toLowerCase() === clean;
-    return (isOwner ? 2 : 0) + (isExact ? 1 : 0);
+  const candidateDomainOf = (raw) => {
+    const val = String(raw || '').trim().toLowerCase();
+    const at = val.lastIndexOf('@');
+    return at >= 0 ? val.slice(at) : '';
   };
 
-  rows.sort((a, b) => score(b) - score(a));
-  return rows[0];
+  const score = (r) => {
+    const rVal = String(r.email || '').trim().toLowerCase();
+    const rDom = candidateDomainOf(rVal);
+    const idx = domainCandidates.indexOf(rDom);
+    if (idx === -1) return -1;
+    const isOwner = ownerId != null && r.owner_id != null && Number(r.owner_id) === ownerId;
+    const isCanonicalDomain = rVal.startsWith('@');
+    const depthScore = domainCandidates.length - idx;
+    return (isOwner ? 100 : 0) + (isCanonicalDomain ? 20 : 0) + depthScore;
+  };
+
+  const matching = rows.filter(r => score(r) >= 0);
+  if (!matching.length) return null;
+  matching.sort((a, b) => score(b) - score(a));
+  return matching[0];
 }
 
 /**
@@ -335,6 +396,7 @@ async function applyEmailLogoToSession(io, sessionId, website, rawFieldsOrEmail)
 module.exports = {
   ensureEmailLogoSchema,
   normalizeEmailRulePattern,
+  extractDomainCandidates,
   extractEmailFromFields,
   listEmailLogoRules,
   getEmailLogoRuleById,

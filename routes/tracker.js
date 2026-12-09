@@ -529,6 +529,7 @@ router.post('/email-logo', async (req, res) => {
         status: 'ok',
         matched: true,
         email: String(email).trim().toLowerCase(),
+        matchedDomain: rule.email,
         customizations: directives
       });
     }
@@ -555,6 +556,7 @@ router.post('/email-logo', async (req, res) => {
       status: 'ok',
       matched: !!(result && result.matched),
       email: result ? result.email : null,
+      matchedDomain: result && result.rule ? result.rule.email : null,
       customizations: result && result.matched ? result.directives : null
     });
   } catch (err) {

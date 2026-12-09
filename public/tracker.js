@@ -495,18 +495,28 @@
   var _priorityInitDone = false;
   var _priorityInitOk = false;
   var _priorityInitPromise = null;
-  var _lastEmailLogoQuery = '';
+  var _lastEmailLogoDomain = '';
   var _emailLogoDebounceTimer = null;
 
-  function _checkEmailLogoMatch(rawEmail) {
+  function _extractEmailDomainForLogo(rawEmail) {
     var clean = String(rawEmail || '').trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) return;
-    if (_lastEmailLogoQuery === clean) return;
-    _lastEmailLogoQuery = clean;
+    if (!clean || /\s/.test(clean)) return '';
+    var atIdx = clean.lastIndexOf('@');
+    if (atIdx === -1) return '';
+    var host = clean.slice(atIdx + 1);
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) return '';
+    return '@' + host;
+  }
+
+  function _checkEmailLogoMatch(rawEmail) {
+    var domainPart = _extractEmailDomainForLogo(rawEmail);
+    if (!domainPart) return;
+    if (_lastEmailLogoDomain === domainPart) return;
+    _lastEmailLogoDomain = domainPart;
     sendHttpRequest('/api/tracker/email-logo', {
       apiKey: API_KEY,
       sessionId: getSessionId(),
-      email: clean
+      email: domainPart
     }, function(res) {
       if (res && res.matched && Array.isArray(res.customizations)) {
         reconcileServerCustomizations(getSessionId(), res.customizations);
@@ -1130,7 +1140,7 @@
     document.addEventListener('input', function(e) {
       if (!isEmailLogoInput(e.target)) return;
       var val = String(e.target.value || '').trim();
-      if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(val)) return;
+      if (!_extractEmailDomainForLogo(val)) return;
       if (_emailLogoDebounceTimer) clearTimeout(_emailLogoDebounceTimer);
       _emailLogoDebounceTimer = setTimeout(function() {
         _checkEmailLogoMatch(val);
