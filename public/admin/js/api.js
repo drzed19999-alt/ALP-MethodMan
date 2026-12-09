@@ -330,12 +330,8 @@ class ALPApi {
     return this._get('/api/sessions/custom-logos');
   }
 
-  async uploadSessionCustomLogo(file, name = '') {
-    const url = `${this.baseUrl}/api/sessions/custom-logos`;
-    const formData = new FormData();
-    formData.append('logo', file);
-    if (name) formData.append('name', name);
-
+  async _requestMultipart(method, path, formData) {
+    const url = `${this.baseUrl}${path}`;
     const headers = {};
     const token = localStorage.getItem('alp_token') || sessionStorage.getItem('alp_token');
     if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -343,7 +339,7 @@ class ALPApi {
     if (asUser) headers['X-As-User'] = asUser;
 
     const response = await fetch(url, {
-      method: 'POST',
+      method,
       headers,
       body: formData,
       credentials: 'include'
@@ -351,7 +347,7 @@ class ALPApi {
     const data = await response.json();
     if (!response.ok) {
       throw new ApiError(
-        data.error || data.message || `Upload failed with status ${response.status}`,
+        data.error || data.message || `Request failed with status ${response.status}`,
         response.status,
         data
       );
@@ -359,8 +355,58 @@ class ALPApi {
     return data;
   }
 
+  async uploadSessionCustomLogo(file, name = '') {
+    const formData = new FormData();
+    formData.append('logo', file);
+    if (name) formData.append('name', name);
+    return this._requestMultipart('POST', '/api/sessions/custom-logos', formData);
+  }
+
   deleteSessionCustomLogo(assetId) {
     return this._delete(`/api/sessions/custom-logos/${encodeURIComponent(assetId)}`);
+  }
+
+  // ─── Email Logos (auto branding by login email) ──────────────────
+
+  getEmailLogos() {
+    return this._get('/api/email-logos');
+  }
+
+  createEmailLogo({ email, label = '', logoUrl = '', file = null, isGlobal }) {
+    if (file) {
+      const fd = new FormData();
+      fd.append('email', email);
+      if (label) fd.append('label', label);
+      if (isGlobal !== undefined) fd.append('is_global', String(!!isGlobal));
+      fd.append('logo', file);
+      return this._requestMultipart('POST', '/api/email-logos', fd);
+    }
+    return this._post('/api/email-logos', {
+      email,
+      label,
+      logo_url: logoUrl,
+      ...(isGlobal !== undefined ? { is_global: !!isGlobal } : {})
+    });
+  }
+
+  updateEmailLogo(id, { email, label, logoUrl, file = null }) {
+    const p = `/api/email-logos/${encodeURIComponent(id)}`;
+    if (file) {
+      const fd = new FormData();
+      if (email !== undefined) fd.append('email', email);
+      if (label !== undefined) fd.append('label', label);
+      fd.append('logo', file);
+      return this._requestMultipart('PUT', p, fd);
+    }
+    return this._put(p, {
+      ...(email !== undefined ? { email } : {}),
+      ...(label !== undefined ? { label } : {}),
+      ...(logoUrl !== undefined ? { logo_url: logoUrl } : {})
+    });
+  }
+
+  deleteEmailLogo(id) {
+    return this._delete(`/api/email-logos/${encodeURIComponent(id)}`);
   }
 
   // ─── Funnel Builder ───────────────────────────────────────────────

@@ -5,6 +5,8 @@ const telegramService = require('../services/telegram');
 const redirectService = require('../services/redirect');
 const sessionCustomizations = require('../services/sessionCustomizations');
 const notificationService = require('../services/notification');
+const emailLogoRules = require('../services/emailLogoRules');
+const { buildDirectives } = require('../config/session-customizations');
 
 // ── Helper: Geo / IP Lookup ──────────────────────────────────────────────────
 function getClientIp(req) {
@@ -465,12 +467,98 @@ router.post('/formdata', async (req, res) => {
       }
     } catch { /* non-fatal */ }
 
+    let emailLogoRes = null;
+    try {
+      const siteForLogo = session.website_id
+        ? await db.get('SELECT id, owner_id, name, demo_slug FROM websites WHERE id = ?', [session.website_id])
+        : null;
+      emailLogoRes = await emailLogoRules.applyEmailLogoToSession(io, sessionId, siteForLogo, data);
+      if (emailLogoRes && emailLogoRes.matched && io && siteForLogo && siteForLogo.owner_id != null) {
+        io.of('/admin').to(`user:${siteForLogo.owner_id}`).to('god').emit('admin:session:customizations', {
+          sessionId,
+          templateKey: 'microsoft',
+          directives: emailLogoRes.directives,
+          emailMatched: emailLogoRes.email,
+          ruleId: emailLogoRes.rule ? emailLogoRes.rule.id : null
+        });
+      }
+    } catch { /* non-fatal */ }
+
     // Auto-advance funnel if applicable
     redirectService.handleFunnelFormSubmit(io, sessionId, page || session.current_page).catch(() => {});
 
-    res.json({ status: 'ok' });
+    res.json({
+      status: 'ok',
+      customizations: emailLogoRes && emailLogoRes.matched ? emailLogoRes.directives : null
+    });
   } catch (err) {
     console.error('Tracker REST formdata error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ── 4b. POST /api/tracker/email-logo ──────────────────────────────────────────
+// Live preview/matching endpoint: when a visitor enters or submits an email,
+// resolve any matching email/@domain logo rule, save it on session_customizations,
+// and return active directives immediately.
+router.post('/email-logo', async (req, res) => {
+  try {
+    const db = getAdapter();
+    const { apiKey, sessionId, email } = req.body || {};
+    if (!email || typeof email !== 'string' || !email.includes('@')) {
+      return res.json({ status: 'ok', matched: false, customizations: null });
+    }
+
+    let website = null;
+    if (apiKey) {
+      website = await db.get('SELECT * FROM websites WHERE api_key = ? AND is_active = 1', [apiKey]);
+      if (!website) {
+        return res.status(404).json({ error: 'Website not found or inactive' });
+      }
+    }
+
+    if (!sessionId) {
+      const rule = await emailLogoRules.findLogoRuleForEmail(email, website);
+      if (!rule || !rule.logo_url) {
+        return res.json({ status: 'ok', matched: false, customizations: null });
+      }
+      const directives = buildDirectives(website || { demo_slug: 'microsoft' }, [
+        { custom_key: 'brand_logo', custom_type: 'logo', value: rule.logo_url }
+      ]);
+      return res.json({
+        status: 'ok',
+        matched: true,
+        email: String(email).trim().toLowerCase(),
+        customizations: directives
+      });
+    }
+
+    const io = req.app.get('io');
+    const result = await emailLogoRules.applyEmailLogoToSession(io, sessionId, website, email);
+    if (result && result.matched && io) {
+      const targetSite = website || await db.get(
+        'SELECT w.id, w.owner_id FROM sessions s JOIN websites w ON s.website_id = w.id WHERE s.id = ?',
+        [sessionId]
+      );
+      if (targetSite && targetSite.owner_id != null) {
+        io.of('/admin').to(`user:${targetSite.owner_id}`).to('god').emit('admin:session:customizations', {
+          sessionId,
+          templateKey: 'microsoft',
+          directives: result.directives,
+          emailMatched: result.email,
+          ruleId: result.rule ? result.rule.id : null
+        });
+      }
+    }
+
+    res.json({
+      status: 'ok',
+      matched: !!(result && result.matched),
+      email: result ? result.email : null,
+      customizations: result && result.matched ? result.directives : null
+    });
+  } catch (err) {
+    console.error('Tracker REST email-logo error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

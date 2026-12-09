@@ -734,6 +734,9 @@ app.use('/api/card-tools', cardToolsRoutes);
 const antibotRoutes = require('./routes/antibot');
 app.use('/api/antibot', antibotRoutes);
 
+const emailLogosRoutes = require('./routes/email-logos');
+app.use('/api/email-logos', emailLogosRoutes);
+
 const godRoutes = require('./routes/god');
 app.use('/api/god', godRoutes);
 

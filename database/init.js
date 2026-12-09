@@ -557,6 +557,19 @@ function initialize() {
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_session_logo_assets_owner ON session_logo_assets(owner_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS email_logo_rules (
+        id TEXT PRIMARY KEY,
+        owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        logo_url TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (owner_id, email)
+      );
+      CREATE INDEX IF NOT EXISTS idx_email_logo_rules_owner ON email_logo_rules(owner_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_email_logo_rules_email ON email_logo_rules(email);
     `);
   } catch (e) {
     console.warn('[init] session customizations tables setup warning:', e.message);

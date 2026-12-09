@@ -43,9 +43,19 @@ const PAGE_ACTIONS = {
     actions: [
       { key: 'redirect',  label: 'Redirect visitor'  },
       { key: 'advance',   label: 'Advance funnel'    },
+      { key: 'customize', label: 'Customize session page' },
       { key: 'end',       label: 'End session'       },
       { key: 'delete',    label: 'Delete session'    },
       { key: 'clear-all', label: 'Clear all sessions' },
+    ],
+  },
+  'email-logos': {
+    label: 'Email Logos',
+    section: 'Control',
+    actions: [
+      { key: 'create', label: 'Add email logo'    },
+      { key: 'edit',   label: 'Edit email logo'   },
+      { key: 'delete', label: 'Delete email logo' },
     ],
   },
   domains: {

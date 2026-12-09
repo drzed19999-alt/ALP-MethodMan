@@ -168,6 +168,10 @@ const SessionDrawer = (() => {
             </div>
             <div id="session-custom-body" class="sc-panel-body" style="display:none;">
               <div id="session-custom-fields" style="font-size:11px; color:var(--text-muted);">Loading customization options…</div>
+              <div style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border-primary); display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <span style="font-size:10px; color:var(--text-muted);">Auto-brand Microsoft login by email:</span>
+                <a id="sc-email-logos-link" href="#/email-logos" style="font-size:10.5px; font-weight:600; color:var(--accent-primary); text-decoration:none;">✉ Email Logos →</a>
+              </div>
             </div>
           </div>
 
@@ -374,6 +378,10 @@ const SessionDrawer = (() => {
           scBody.style.display = open ? 'none' : 'block';
           if (scChevron) scChevron.style.transform = open ? '' : 'rotate(180deg)';
         });
+      }
+      const scEmailLogosLink = panel.querySelector('#sc-email-logos-link');
+      if (scEmailLogosLink) {
+        scEmailLogosLink.addEventListener('click', () => close());
       }
 
       if (scFieldsWrap) {

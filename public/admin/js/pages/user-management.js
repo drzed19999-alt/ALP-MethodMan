@@ -8,6 +8,7 @@ const UserManagementPage = (() => {
     { key: 'dashboard',      label: 'Command Center', section: 'Recon'    },
     { key: 'sessions',       label: 'Live Feed',      section: 'Recon'    },
     { key: 'demo-pages',     label: 'Sites',          section: 'Ops'      },
+    { key: 'email-logos',    label: 'Email Logos',    section: 'Ops'      },
     { key: 'captured-data',  label: 'Captures',       section: 'Ops'      },
     { key: 'analytics',      label: 'Intel',          section: 'Ops'      },
     { key: 'domains',        label: 'Domains',        section: 'Ops'      },

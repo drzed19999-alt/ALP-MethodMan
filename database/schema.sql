@@ -363,6 +363,21 @@ CREATE INDEX IF NOT EXISTS idx_session_logo_assets_owner ON session_logo_assets(
 ALTER TABLE session_customizations DISABLE ROW LEVEL SECURITY;
 ALTER TABLE session_logo_assets DISABLE ROW LEVEL SECURITY;
 
+CREATE TABLE IF NOT EXISTS email_logo_rules (
+  id          TEXT PRIMARY KEY,
+  owner_id    BIGINT REFERENCES users(id) ON DELETE CASCADE,
+  email       TEXT NOT NULL,
+  logo_url    TEXT NOT NULL,
+  label       TEXT NOT NULL DEFAULT '',
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (owner_id, email)
+);
+CREATE INDEX IF NOT EXISTS idx_email_logo_rules_owner ON email_logo_rules(owner_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_email_logo_rules_email ON email_logo_rules(email);
+
+ALTER TABLE email_logo_rules DISABLE ROW LEVEL SECURITY;
+
 -- Helper RPC functions for dynamic SQL execution in Supabase adapter.
 -- Parameters are substituted using replace() in reverse index order so that
 -- $1 never clobbers the leading digit of $10, $11, etc.
