@@ -80,7 +80,7 @@ const CompaniesPage = (() => {
       <div class="co-page page-enter">
         <div class="page-header">
           <div>
-            <div class="ph" style="--ph-accent:#ef4444;--ph-glow:rgba(239,68,68,0.38)">
+            <div class="ph" style="--ph-accent:#f97316;--ph-glow:rgba(249,115,22,0.38)">
               <div class="ph-eyebrow"><span class="ph-eyebrow-dot"></span>OPS · DISCLOSURE FEED</div>
               <h1 class="ph-title"><span class="ph-title-glyph">🏢</span><span class="ph-title-text">Companies &amp; Countdowns</span></h1>
               <p class="ph-sub">Store company dossiers, live disclosure countdown timers, and archive stats in the database to display inside your Vite frontend.</p>
@@ -337,9 +337,9 @@ const CompaniesPage = (() => {
             font-weight: 600;
             padding: 5px 12px;
             border-radius: 999px;
-            background: rgba(239, 68, 68, 0.12);
-            color: #f87171;
-            border: 1px solid rgba(239, 68, 68, 0.3);
+            background: rgba(249, 115, 22, 0.14);
+            color: #fb923c;
+            border: 1px solid rgba(249, 115, 22, 0.35);
           }
           .co-grid-2 {
             display: grid;
@@ -359,7 +359,7 @@ const CompaniesPage = (() => {
             color: var(--text-secondary);
             margin-bottom: 5px;
           }
-          .co-req { color: #f87171; }
+          .co-req { color: #fb923c; }
           .co-opt { font-weight: 400; color: var(--text-muted); }
           .co-textarea { resize: vertical; min-height: 62px; }
           .co-status-tabs {
@@ -379,9 +379,9 @@ const CompaniesPage = (() => {
             transition: all 0.15s;
           }
           .co-status-btn.active[data-status="countdown"] {
-            background: rgba(220, 38, 38, 0.16);
-            border-color: rgba(239, 68, 68, 0.55);
-            color: #fca5a5;
+            background: rgba(249, 115, 22, 0.16);
+            border-color: rgba(249, 115, 22, 0.55);
+            color: #fdba74;
           }
           .co-status-btn.active[data-status="published"] {
             background: rgba(16, 185, 129, 0.16);
@@ -428,13 +428,13 @@ const CompaniesPage = (() => {
             cursor: pointer;
           }
           .co-preset-btn:hover {
-            border-color: #f87171;
-            color: #fca5a5;
+            border-color: #fb923c;
+            color: #fdba74;
           }
           .co-mini-timer-preview {
             border-radius: 9px;
             padding: 9px 11px;
-            background: linear-gradient(135deg, #b91c1c, #dc2626);
+            background: linear-gradient(135deg, #c2410c, #f97316);
             color: #ffffff;
           }
           .co-mini-timer-top {
@@ -508,7 +508,7 @@ const CompaniesPage = (() => {
             background: var(--bg-tertiary);
             border: 1px solid var(--border-primary);
             border-radius: 12px;
-            border-top: 3px solid #dc2626;
+            border-top: 3px solid #f97316;
             padding: 14px;
             display: flex;
             flex-direction: column;
@@ -550,7 +550,7 @@ const CompaniesPage = (() => {
           .co-banner-countdown {
             border-radius: 9px;
             padding: 10px;
-            background: linear-gradient(135deg, #b91c1c, #dc2626);
+            background: linear-gradient(135deg, #c2410c, #f97316);
             color: #fff;
           }
           .co-banner-pub {
