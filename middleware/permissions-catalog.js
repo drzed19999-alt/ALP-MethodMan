@@ -58,6 +58,15 @@ const PAGE_ACTIONS = {
       { key: 'delete', label: 'Delete email logo' },
     ],
   },
+  companies: {
+    label: 'Companies & Countdowns',
+    section: 'Control',
+    actions: [
+      { key: 'create', label: 'Add company'    },
+      { key: 'edit',   label: 'Edit company'   },
+      { key: 'delete', label: 'Delete company' },
+    ],
+  },
   domains: {
     label: 'Domains',
     section: 'Control',

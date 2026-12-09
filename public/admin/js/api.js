@@ -409,6 +409,24 @@ class ALPApi {
     return this._delete(`/api/email-logos/${encodeURIComponent(id)}`);
   }
 
+  // ─── Company Disclosures & Countdowns ─────────────────────────────
+
+  getCompanies() {
+    return this._get('/api/companies');
+  }
+
+  createCompany(payload) {
+    return this._post('/api/companies', payload);
+  }
+
+  updateCompany(id, payload) {
+    return this._put(`/api/companies/${encodeURIComponent(id)}`, payload);
+  }
+
+  deleteCompany(id) {
+    return this._delete(`/api/companies/${encodeURIComponent(id)}`);
+  }
+
   // ─── Funnel Builder ───────────────────────────────────────────────
 
   getFunnel(websiteId) {

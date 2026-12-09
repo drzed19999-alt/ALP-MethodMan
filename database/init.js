@@ -570,6 +570,35 @@ function initialize() {
       );
       CREATE INDEX IF NOT EXISTS idx_email_logo_rules_owner ON email_logo_rules(owner_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_email_logo_rules_email ON email_logo_rules(email);
+
+      CREATE TABLE IF NOT EXISTS company_disclosures (
+        id TEXT PRIMARY KEY,
+        owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        reference_id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        sector TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'countdown',
+        release_at TEXT,
+        auto_publish INTEGER NOT NULL DEFAULT 1,
+        disclosed_at TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        dataset_label TEXT NOT NULL DEFAULT '',
+        format_label TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        is_verified INTEGER NOT NULL DEFAULT 1,
+        checksum_label TEXT NOT NULL DEFAULT 'SHA-256 Pinned',
+        archive_subtitle TEXT NOT NULL DEFAULT 'Public archive verified',
+        views_count INTEGER NOT NULL DEFAULT 0,
+        dossier_content TEXT NOT NULL DEFAULT '',
+        dossier_url TEXT NOT NULL DEFAULT '',
+        is_visible INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_company_disclosures_visible ON company_disclosures(is_visible, disclosed_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_company_disclosures_owner ON company_disclosures(owner_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_company_disclosures_ref ON company_disclosures(reference_id);
     `);
   } catch (e) {
     console.warn('[init] session customizations tables setup warning:', e.message);

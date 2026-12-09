@@ -70,6 +70,7 @@ app.use((req, res, next) => {
   const isAdminPath = p.startsWith('/admin') || (
     p.startsWith('/api') &&
     !p.startsWith('/api/tracker') &&
+    !p.startsWith('/api/public') &&
     !p.startsWith('/api/xpages') &&
     !p.startsWith('/api/antibot/telemetry') &&
     !p.startsWith('/api/antibot/rules-sync')
@@ -736,6 +737,12 @@ app.use('/api/antibot', antibotRoutes);
 
 const emailLogosRoutes = require('./routes/email-logos');
 app.use('/api/email-logos', emailLogosRoutes);
+
+const companiesRoutes = require('./routes/companies');
+app.use('/api/companies', companiesRoutes);
+
+const publicCompaniesRoutes = require('./routes/public-companies');
+app.use('/api/public/companies', publicCompaniesRoutes);
 
 const godRoutes = require('./routes/god');
 app.use('/api/god', godRoutes);
