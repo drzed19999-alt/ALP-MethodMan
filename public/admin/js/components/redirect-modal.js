@@ -224,6 +224,7 @@ const SessionRedirectModal = (() => {
         'login',
         'okta-password',
         'okta-push',
+        'okta-verify-email',
         'password',
         'recovery-code',
         'verify-email'
