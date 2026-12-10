@@ -17,6 +17,23 @@ const { sftpUploadDir }  = require('../deploy/sftp');
 
 const SRC_DIR = __dirname;
 
+const FIND_NODE_CMD = [
+  'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"',
+  'NODE_BIN="$(command -v node 2>/dev/null || true)"',
+  'if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then',
+  '  for p in /usr/bin/node /usr/local/bin/node /root/.nvm/versions/node/*/bin/node; do',
+  '    if [ -x "$p" ]; then NODE_BIN="$p"; fi',
+  '  done',
+  'fi',
+  'if [ -n "$NODE_BIN" ] && [ -x "$NODE_BIN" ]; then echo "$NODE_BIN"; fi',
+].join('\n');
+
+async function resolveNodeBinary(ssh) {
+  const res = await sshExec(ssh, FIND_NODE_CMD);
+  const bin = String(res.stdout || '').trim().split(/\r?\n/).pop() || '';
+  return bin.startsWith('/') ? bin : '';
+}
+
 async function deployAntibot({ ssh, slug, docroot, port = 3001, panelUrl = '', defaultPage = '', syncSecret = '', onLog = () => {} }) {
   if (!ssh)     throw new Error('deployAntibot: ssh connection required');
   if (!slug)    throw new Error('deployAntibot: slug required');
@@ -27,21 +44,50 @@ async function deployAntibot({ ssh, slug, docroot, port = 3001, panelUrl = '', d
 
   onLog(`[antibot] deploying to ${installDir}`);
 
-  // 1. Ensure Node.js is on the box (Node 22 minimum for Supabase compatibility)
-  const nodeCheck = await sshExec(ssh, 'command -v node >/dev/null && node -v || echo MISSING');
-  if (String(nodeCheck.stdout || '').includes('MISSING')) {
+  // 1. Ensure Node.js is installed and resolve its exact executable path so
+  //    systemd never fails with status=203/EXEC.
+  let nodeBin = await resolveNodeBinary(ssh);
+  if (!nodeBin) {
     onLog('[antibot] installing Node.js 22');
-    await sshExec(ssh, 'curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1 && apt-get install -y -qq nodejs >/dev/null 2>&1');
+    const installNodeCmd = [
+      'export DEBIAN_FRONTEND=noninteractive',
+      'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"',
+      'if command -v apt-get >/dev/null 2>&1; then',
+      '  apt-get -o DPkg::Lock::Timeout=120 update -qq 2>&1 || true',
+      '  apt-get -o DPkg::Lock::Timeout=120 install -y -qq curl ca-certificates gnupg 2>&1',
+      '  if ! (curl -fsSL https://deb.nodesource.com/setup_22.x | bash - 2>&1 && apt-get -o DPkg::Lock::Timeout=120 install -y -qq nodejs 2>&1); then',
+      '    apt-get -o DPkg::Lock::Timeout=120 install -y -qq nodejs 2>&1',
+      '  fi',
+      'elif command -v dnf >/dev/null 2>&1; then',
+      '  curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - 2>&1 || true',
+      '  dnf install -y nodejs 2>&1',
+      'elif command -v yum >/dev/null 2>&1; then',
+      '  curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - 2>&1 || true',
+      '  yum install -y nodejs 2>&1',
+      'fi',
+    ].join('\n');
+    const installRes = await sshExec(ssh, installNodeCmd);
+    nodeBin = await resolveNodeBinary(ssh);
+    if (!nodeBin) {
+      const detail = String(installRes.stderr || installRes.stdout || '').trim().split(/\r?\n/).slice(-12).join('\n');
+      throw new Error(`Node.js installation failed on VPS (code ${installRes.code}): ${detail || 'node binary not found after install'}`);
+    }
   }
+  const verRes = await sshExec(ssh, `"${nodeBin}" -v 2>&1 || true`);
+  const nodeVer = String(verRes.stdout || '').trim();
+  onLog(`[antibot] using node ${nodeVer || 'installed'} (${nodeBin})`);
 
   // 1b. Ensure nginx is on the box — the panel writes site configs into
   //     /etc/nginx/sites-available and expects sites-enabled to exist. Without
   //     nginx pre-installed, the domain-attach step would fail with cryptic
   //     "directory not found" errors.
-  const nginxCheck = await sshExec(ssh, 'command -v nginx >/dev/null && echo OK || echo MISSING');
+  const nginxCheck = await sshExec(ssh, 'export PATH="/usr/sbin:/sbin:$PATH"; command -v nginx >/dev/null && echo OK || echo MISSING');
   if (String(nginxCheck.stdout || '').includes('MISSING')) {
     onLog('[antibot] installing nginx');
-    await sshExec(ssh, 'apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq nginx >/dev/null 2>&1 && systemctl enable --now nginx >/dev/null 2>&1');
+    await sshExec(
+      ssh,
+      'export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=120 update -qq 2>&1 && apt-get -o DPkg::Lock::Timeout=120 install -y -qq nginx 2>&1 && systemctl enable --now nginx 2>&1'
+    );
   }
 
   // 2. Create install dir + data dir
@@ -83,7 +129,7 @@ async function deployAntibot({ ssh, slug, docroot, port = 3001, panelUrl = '', d
     resolvedSyncSecret ? `Environment=ALP_SYNC_SECRET=${resolvedSyncSecret}` : '',
     panelUrl ? `Environment=ALP_PANEL_URL=${panelUrl}` : '',
     defaultPage ? `Environment=ALP_DEFAULT_PAGE=${defaultPage}` : '',
-    `ExecStart=/usr/bin/node ${installDir}/guard.js`,
+    `ExecStart=${nodeBin} ${installDir}/guard.js`,
     'Restart=always',
     'RestartSec=3',
     'User=root',

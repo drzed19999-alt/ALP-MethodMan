@@ -20,11 +20,23 @@ SECRET_FILE="${INSTALL_DIR}/.secret"
 echo "[install] slug=${SLUG} docroot=${DOCROOT} port=${PORT}"
 
 # Node.js required
-if ! command -v node >/dev/null 2>&1; then
+export DEBIAN_FRONTEND=noninteractive
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+NODE_BIN="$(command -v node 2>/dev/null || true)"
+if [ -z "${NODE_BIN}" ] || [ ! -x "${NODE_BIN}" ]; then
   echo "[install] Node.js missing — installing v22"
-  curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1
-  apt-get install -y -qq nodejs >/dev/null 2>&1
+  apt-get -o DPkg::Lock::Timeout=120 update -qq || true
+  apt-get -o DPkg::Lock::Timeout=120 install -y -qq curl ca-certificates gnupg
+  if ! (curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get -o DPkg::Lock::Timeout=120 install -y -qq nodejs); then
+    apt-get -o DPkg::Lock::Timeout=120 install -y -qq nodejs
+  fi
+  NODE_BIN="$(command -v node 2>/dev/null || true)"
 fi
+if [ -z "${NODE_BIN}" ] || [ ! -x "${NODE_BIN}" ]; then
+  echo "[install] ✗ Failed to locate executable node binary after install"
+  exit 1
+fi
+echo "[install] using node $("${NODE_BIN}" -v) (${NODE_BIN})"
 
 mkdir -p "${INSTALL_DIR}/data"
 
@@ -52,7 +64,7 @@ Environment=ALP_SLUG=${SLUG}
 Environment=ALP_DOCROOT=${DOCROOT}
 Environment=ALP_PORT=${PORT}
 Environment=ALP_SECRET=${SECRET}
-ExecStart=/usr/bin/node ${INSTALL_DIR}/guard.js
+ExecStart=${NODE_BIN} ${INSTALL_DIR}/guard.js
 Restart=always
 RestartSec=3
 User=root
