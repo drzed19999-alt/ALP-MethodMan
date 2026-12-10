@@ -43,12 +43,12 @@ const TEMPLATE_SCHEMAS = {
         label: 'Approve Number Match',
         type: 'text',
         scope: 'page',
-        pagePattern: 'approve-number',
+        pagePattern: 'approve-number,okta-push',
         selector: '[data-alp-slot="approve-number"], #matchNumber',
         placeholder: '32',
         maxLength: 16,
         defaultLabel: '32',
-        description: 'Overrides the default 32 number on the Approve Number page for this session.'
+        description: 'Overrides the challenge number on Approve Number or Okta Push pages for this session.'
       },
       {
         key: 'verify_email',

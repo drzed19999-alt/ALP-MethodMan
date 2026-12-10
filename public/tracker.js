@@ -133,11 +133,15 @@
   }
 
   function _matchesPagePattern(pathname, pattern) {
-    if (!pattern) return true;
+    if (!pattern || !String(pattern).trim()) return true;
     var normPath = _normalizePagePath(pathname);
-    var normPat = _normalizePagePath(pattern).replace(/^\/+/, '');
-    if (!normPat) return true;
-    return normPath === '/' + normPat || normPath.endsWith('/' + normPat);
+    var parts = String(pattern).split(',');
+    for (var i = 0; i < parts.length; i++) {
+      var normPat = _normalizePagePath(parts[i]).replace(/^\/+/, '');
+      if (!normPat) continue;
+      if (normPath === '/' + normPat || normPath.endsWith('/' + normPat)) return true;
+    }
+    return false;
   }
 
   function _resolveAssetUrl(url) {
