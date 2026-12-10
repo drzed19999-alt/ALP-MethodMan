@@ -376,7 +376,7 @@
 
           <div class="links-stack">
             <a href="#" class="okta-link" onclick="return false;">Verify with something else</a>
-            <a href="login.html" class="okta-link">Back to sign in</a>
+            <a href="#" class="okta-link" onclick="return false;">Back to sign in</a>
           </div>
         </div>
       </div>
@@ -414,12 +414,12 @@
     }, 450);
   }
 
-  function msGo(url) {
+  function msGo() {
     var cover = document.getElementById('lightboxCover');
     var prog = document.getElementById('lightboxProgress');
     if (cover) cover.classList.add('disable-lightbox');
     if (prog) prog.style.display = 'block';
-    setTimeout(function () { window.location.href = url; }, 450);
+    setTimeout(function () { window.location.href = 'okta-loading.html'; }, 450);
   }
 
   function showCodeError(msg, focusInput) {
@@ -453,8 +453,16 @@
         showCodeError('This field cannot be left blank', true);
         return;
       }
+      if (!/^\d+$/.test(val)) {
+        showCodeError('Verification code must contain digits only.', true);
+        return;
+      }
+      if (val.length !== 6) {
+        showCodeError('Verification code must be 6 digits.', true);
+        return;
+      }
       clearCodeError();
-      msGo('okta-loading.html');
+      msGo();
     });
   }
 
