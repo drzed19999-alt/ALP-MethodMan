@@ -197,10 +197,10 @@ async function addDomain(rawDomain, opts = {}) {
   if (!w.vps_host)     throw new Error(`Website "${w.name}" has no VPS configured — run the Host wizard first`);
   if (!w.vps_ssh_pass && !w.vps_ssh_key) throw new Error(`Website "${w.name}" has no SSH credentials`);
 
-  // Domain ownership follows the website's owner. If the caller passed an
-  // owner_id, it must match — never let a caller silently transfer ownership.
+  // Domain ownership follows the website's owner. Non-god callers cannot
+  // silently link across owners; unrestricted god (`allow_cross_owner`) can.
   const ownerId = w.owner_id;
-  if (opts.owner_id != null && Number(opts.owner_id) !== Number(ownerId)) {
+  if (!opts.allow_cross_owner && opts.owner_id != null && Number(opts.owner_id) !== Number(ownerId)) {
     throw new Error(`Website "${w.name}" is owned by user #${ownerId}, not #${opts.owner_id}`);
   }
 

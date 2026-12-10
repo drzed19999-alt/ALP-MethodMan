@@ -93,28 +93,33 @@ router.post('/', requireAction('domains', 'create'), async (req, res) => {
 
   try {
     const websiteId = req.body.website_id ? Number(req.body.website_id) : null;
-    const ownerId = (req.effectiveUserId != null) ? req.effectiveUserId : req.user.id;
+    const callerOwnerId = (req.effectiveUserId != null) ? req.effectiveUserId : req.user.id;
+    const isUnrestrictedGod = req.user.role === 'god' && req.effectiveUserId == null;
+    let domainOwnerId = callerOwnerId;
 
-    // If attaching to a website, that website must be owned by the same user.
+    // If attaching to a website, non-god (and impersonating god) can only use a website they own.
+    // Unrestricted god can provision domains for any user's website; domain ownership follows the website.
     if (websiteId) {
       const db = getAdapter();
       const w  = await db.get('SELECT owner_id FROM websites WHERE id = ?', [websiteId]);
       if (!w) return res.status(400).json({ error: 'website_id references a website that does not exist' });
-      if (req.user.role !== 'god' && Number(w.owner_id) !== Number(ownerId)) {
+      if (!isUnrestrictedGod && Number(w.owner_id) !== Number(callerOwnerId)) {
         return res.status(403).json({ error: 'website_id must reference a website you own' });
       }
+      if (w.owner_id != null) domainOwnerId = Number(w.owner_id);
     }
     // Panel is VPS-only. hosting_provider is fixed on the server.
     const result = await addDomain(domain, {
-      website_id:       websiteId,
-      hosting_provider: 'vps',
-      owner_id:         ownerId,
+      website_id:        websiteId,
+      hosting_provider:  'vps',
+      owner_id:          domainOwnerId,
+      allow_cross_owner: isUnrestrictedGod,
     });
     await writeAudit(req, `Added domain: ${domain}`, 'domain', { domain, website_id: websiteId, resumed: result.resumed });
 
     // Owner + every god get notified — god sees every tenant's new domain.
     const actor = await actorLabel(req.user.id);
-    notifyOwnerAndGods(null, ownerId, {
+    notifyOwnerAndGods(null, domainOwnerId, {
       type: 'info', event: 'domain_added',
       title: result.resumed ? 'Domain Provisioning Resumed' : 'Domain Added',
       message: `${actor} ${result.resumed ? 'resumed provisioning for' : 'added'} ${domain}${websiteId ? ` (linked to website #${websiteId})` : ''}.`,
@@ -141,17 +146,19 @@ router.post('/adopt', requireAction('domains', 'adopt'), async (req, res) => {
   if (!website_id || !domain) {
     return res.status(400).json({ error: 'website_id and domain are required' });
   }
-  const ownerId = (req.effectiveUserId != null) ? req.effectiveUserId : req.user.id;
+  const callerOwnerId = (req.effectiveUserId != null) ? req.effectiveUserId : req.user.id;
+  const isUnrestrictedGod = req.user.role === 'god' && req.effectiveUserId == null;
   const cleanDomain = String(domain).toLowerCase().trim().replace(/^www\./, '');
 
   try {
     const db = getAdapter();
     const w  = await db.get('SELECT * FROM websites WHERE id = ?', [Number(website_id)]);
     if (!w) return res.status(404).json({ error: 'Website not found' });
-    // Target website must be owned by the effective caller (god bypasses this).
-    if (req.user.role !== 'god' && Number(w.owner_id) !== Number(ownerId)) {
+    // Target website must be owned by the effective caller (unrestricted god bypasses this).
+    if (!isUnrestrictedGod && Number(w.owner_id) !== Number(callerOwnerId)) {
       return res.status(403).json({ error: 'You do not own this website' });
     }
+    const domainOwnerId = w.owner_id != null ? Number(w.owner_id) : callerOwnerId;
 
     // Verify the domain actually belongs to this website (primary or alt)
     const alts = tryParse(w.domain_alt, []);
@@ -190,7 +197,7 @@ router.post('/adopt', requireAction('domains', 'adopt'), async (req, res) => {
         JSON.stringify(nameservers),
         status,
         w.id,
-        ownerId,
+        domainOwnerId,
         status === 'live' ? 1 : null,
         status === 'live' ? 'active' : null,
       ]
@@ -207,7 +214,7 @@ router.post('/adopt', requireAction('domains', 'adopt'), async (req, res) => {
     );
 
     const actor = await actorLabel(req.user.id);
-    notifyOwnerAndGods(null, ownerId, {
+    notifyOwnerAndGods(null, domainOwnerId, {
       type: 'info', event: 'domain_adopted',
       title: 'Domain Adopted',
       message: `${actor} adopted legacy domain ${cleanDomain} into website "${w.name}".`,
@@ -691,8 +698,10 @@ router.put('/:id/website', requireAction('domains', 'assign'), _guardDomainId, a
 
     // Panel is VPS-only. Force provider to 'vps' and refuse if the target
     // website has no VPS configured. Resolve both registry (vps_id) & legacy cols.
+    const isUnrestrictedGod = req.user.role === 'god' && req.effectiveUserId == null;
     const provider = 'vps';
     let targetSite = null;
+    let nextOwnerId = Number(domain.owner_id);
     if (websiteId) {
       targetSite = await db.get(
         `SELECT w.id, w.name, w.owner_id,
@@ -706,16 +715,18 @@ router.put('/:id/website', requireAction('domains', 'assign'), _guardDomainId, a
       if (!targetSite || !targetSite.resolved_host) {
         return res.status(400).json({ error: 'Target website has no VPS configured — configure a VPS host first.' });
       }
-      // Enforce single-owner: can only reassign a domain to a website with the
-      // same owner. Prevents accidental cross-user domain hand-off.
-      if (Number(targetSite.owner_id) !== Number(domain.owner_id)) {
+      // Enforce single-owner for non-god callers; unrestricted god aligns domain ownership with target website.
+      if (!isUnrestrictedGod && Number(targetSite.owner_id) !== Number(domain.owner_id)) {
         return res.status(403).json({ error: 'Target website is owned by a different user' });
+      }
+      if (isUnrestrictedGod && targetSite.owner_id != null) {
+        nextOwnerId = Number(targetSite.owner_id);
       }
     }
 
     await db.run(
-      'UPDATE domains SET website_id = ?, hosting_provider = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-      [websiteId, provider, req.params.id]
+      'UPDATE domains SET website_id = ?, hosting_provider = ?, owner_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+      [websiteId, provider, nextOwnerId, req.params.id]
     );
 
     const needsVpsAttach = !!(
