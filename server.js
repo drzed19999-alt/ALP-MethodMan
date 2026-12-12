@@ -204,6 +204,32 @@ app.post('/api/xpages/challenge', express.json({ limit: '16kb' }), async (req, r
   const country = req.headers['cf-ipcountry'] || '';
   const ua = String(fp.ua || req.headers['user-agent'] || '');
   const cleanPath = typeof targetUrl === 'string' ? targetUrl.split('?')[0] : '/';
+
+  // First-party trust: authenticated panel users bypass the JS challenge.
+  // The challenge interstitial includes the user's Bearer token from localStorage.
+  const rawAuthToken = (req.headers['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
+  if (rawAuthToken) {
+    try {
+      const jwt = require('jsonwebtoken');
+      const jwtConfig = require('./config/default');
+      const decoded = jwt.verify(rawAuthToken, jwtConfig.jwt.secret);
+      if (decoded && decoded.userId) {
+        antibot.setChallengeCookie(req, res);
+        const redirect = typeof targetUrl === 'string' && targetUrl.startsWith('/') ? targetUrl : '/';
+        antibotTelemetry.recordDecision({
+          websiteId: null, ownerId: decoded.userId,
+          source: 'client-gate',
+          ip, country,
+          host: (req.headers.host || '').split(':')[0],
+          path: cleanPath || '/',
+          ua,
+          action: 'allowed', reason: 'trusted-session',
+        });
+        return res.json({ ok: true, r: redirect });
+      }
+    } catch {}
+  }
+
   let cleanDomain = '';
   let siteCtx = { websiteId: null, ownerId: null, siteName: '', isActive: true };
 

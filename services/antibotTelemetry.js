@@ -38,6 +38,7 @@ const REASON_LABELS = {
   'manual-block':      'Manual Blocklist Rule',
   'manual-allow':      'Manual Allowlist Bypass',
   'site-inactive':     'Site Deactivated',
+  'trusted-session':   'Authenticated Session Bypass',
 };
 
 function normalizeAction(raw) {
@@ -101,6 +102,10 @@ const _spikeSiteWindow = new Map(); // siteKey -> [{ ts, isBlock }]
 const _spikeIpWindow = new Map();   // siteKey|ip -> [ts...]
 const _spikeCooldown = new Map();   // siteKey -> lastAlertTs
 const _pulseLastEmit = new Map();   // ownerKey -> lastEmitTs
+
+// Multi-IP distributed-attack anomaly detection (10-min window per owner)
+const _ownerIpWindow  = new Map(); // ownerId -> Map(ip -> ts)
+const _ownerAnomCooldown = new Map(); // ownerId -> lastAlertTs
 
 // ─── Schema Auto-Provisioning ─────────────────────────────────────────────────
 async function ensureAntibotSchema() {
@@ -597,6 +602,40 @@ function _emitLivePulse({ ownerId, websiteId, action, reason, ip, country, count
 }
 
 /**
+ * Detect distributed multi-IP attacks targeting the same owner.
+ * Fires when >20 unique IPs are blocked for a single owner in 10 minutes,
+ * which signals residential proxy rotation or a coordinated bot network.
+ */
+function _checkMultiIpAnomaly({ ownerId, ip, action }) {
+  if (!ownerId || (action !== 'blocked' && action !== 'cloaked')) return;
+  const now = Date.now();
+  const WIN_MS = 10 * 60_000;    // 10-minute window
+  const THRESHOLD = 20;           // unique blocked IPs before alerting
+  const COOLDOWN_MS = 30 * 60_000;
+
+  let ipMap = _ownerIpWindow.get(ownerId);
+  if (!ipMap) { ipMap = new Map(); _ownerIpWindow.set(ownerId, ipMap); }
+
+  // Expire old entries
+  for (const [k, t] of ipMap) if (now - t > WIN_MS) ipMap.delete(k);
+  ipMap.set(ip, now);
+
+  if (ipMap.size < THRESHOLD) return;
+
+  const lastAlert = _ownerAnomCooldown.get(ownerId) || 0;
+  if (now - lastAlert < COOLDOWN_MS) return;
+  _ownerAnomCooldown.set(ownerId, now);
+
+  notifyOwnerAndGods(_io || getIo(), ownerId, {
+    event: 'antibot_anomaly',
+    type: 'warning',
+    title: '🔍 Distributed Attack Pattern Detected',
+    message: `${ipMap.size} unique IPs blocked in the last 10 minutes. This may indicate a distributed bot network or residential proxy rotation attack.`,
+    link: '/antibot',
+  }).catch(() => {});
+}
+
+/**
  * Record an anti-bot decision in < 0.05ms (no awaited DB writes).
  */
 function recordDecision(entry = {}) {
@@ -692,6 +731,12 @@ function recordDecision(entry = {}) {
     ip,
     country,
     count,
+  });
+
+  _checkMultiIpAnomaly({
+    ownerId: ownerId > 0 ? ownerId : null,
+    ip,
+    action,
   });
 
   if (_eventPending.size >= 100) {

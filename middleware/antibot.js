@@ -80,13 +80,22 @@ function getClientIp(req) {
   ).replace(/^::ffff:/, ''); // normalize IPv4-mapped IPv6
 }
 
-// ── HMAC token (rotates daily per-IP) ────────────────────────────────────────
-function _tokenForDay(ip, offsetDays) {
-  const d = new Date(Date.now() - offsetDays * 86_400_000).toISOString().slice(0, 10);
-  return crypto.createHmac('sha256', SECRET).update(`${ip}:${d}`).digest('hex');
+// ── HMAC token (12-h buckets; bound to IP + UA prefix) ───────────────────────
+// Halves the previous ~48 h replay window to ≤24 h and ties tokens to the
+// browser UA so a captured cookie cannot be replayed from a different client.
+const TOKEN_BUCKET_MS = 12 * 3600_000; // 12-hour buckets
+
+function _tokenKey(ip, ua, offsetBuckets) {
+  const bucket = Math.floor((Date.now() - offsetBuckets * TOKEN_BUCKET_MS) / TOKEN_BUCKET_MS);
+  const uaH = crypto.createHash('sha256').update(String(ua || '').slice(0, 150)).digest('hex').slice(0, 8);
+  return crypto.createHmac('sha256', SECRET).update(`${ip}:${bucket}:${uaH}`).digest('hex');
 }
-function generateToken(ip)          { return _tokenForDay(ip, 0); }
-function validateToken(token, ip)   { return token === _tokenForDay(ip, 0) || token === _tokenForDay(ip, 1); }
+
+function generateToken(ip, ua = '') { return _tokenKey(ip, ua, 0); }
+// Accept current bucket + one prior bucket → max 24 h validity (was up to ~48 h)
+function validateToken(token, ip, ua = '') {
+  return token === _tokenKey(ip, ua, 0) || token === _tokenKey(ip, ua, 1);
+}
 
 // ── Cookie ────────────────────────────────────────────────────────────────────
 const COOKIE_NAME = '_abpok';
@@ -99,11 +108,13 @@ function getCookieValue(req, name) {
 
 function hasValidChallengeCookie(req) {
   const token = getCookieValue(req, COOKIE_NAME);
-  return token ? validateToken(token, getClientIp(req)) : false;
+  const ua = req.headers['user-agent'] || '';
+  return token ? validateToken(token, getClientIp(req), ua) : false;
 }
 
 function setChallengeCookie(req, res) {
-  res.cookie(COOKIE_NAME, generateToken(getClientIp(req)), {
+  const ua = req.headers['user-agent'] || '';
+  res.cookie(COOKIE_NAME, generateToken(getClientIp(req), ua), {
     maxAge: 86_400_000,
     httpOnly: true,
     sameSite: 'lax',
@@ -144,7 +155,7 @@ p{color:#6b7280;font-size:14px;line-height:1.6}
 </div>
 <script>
 !function(){"use strict";
-var T=${safeT},R=[];
+var T=${safeT},R=[],_ts=Date.now();
 function c(n,f){try{R.push([n,!!f()])}catch(e){R.push([n,false])}}
 
 /* ── Detection checks ───────────────────────────────────────────────────── */
@@ -173,6 +184,16 @@ c("cv",  function(){
   try{var cv=document.createElement("canvas"),x=cv.getContext("2d");
     x.fillText("test",10,10);return cv.toDataURL().length<50}catch(e){return true}
 });
+c("wgl", function(){
+  // WebGL renderer name: headless Chrome uses SwiftShader / llvmpipe software rasterizer
+  try{var c=document.createElement("canvas"),
+    gl=c.getContext("webgl")||c.getContext("experimental-webgl");
+    if(!gl)return false;
+    var ext=gl.getExtension("WEBGL_debug_renderer_info");
+    var r=ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):"";
+    return /SwiftShader|llvmpipe|softpipe/i.test(r);
+  }catch(e){return false}
+});
 
 /* ── Build fingerprint ───────────────────────────────────────────────────── */
 var fp={};
@@ -192,7 +213,7 @@ fp.fl=R;
 
 /* ── Hard block: definitively a bot ─────────────────────────────────────── */
 var hardBlock=R.some(function(r){
-  return(r[0]==="wd"||r[0]==="ph"||r[0]==="nm"||r[0]==="sl")&&r[1]===true;
+  return(r[0]==="wd"||r[0]==="ph"||r[0]==="nm"||r[0]==="sl"||r[0]==="wgl")&&r[1]===true;
 });
 if(hardBlock){
   document.querySelector(".c").innerHTML=
@@ -201,10 +222,16 @@ if(hardBlock){
 }
 
 /* ── POST fingerprint and get cookie ────────────────────────────────────── */
+/* Enforce ≥1500 ms from page load to prevent instant-replay bots */
+var elapsed=Date.now()-_ts;
+var wait=Math.max(0,1500-elapsed);
 setTimeout(function(){
+  /* Include auth token from local storage (panel users bypass full challenge) */
+  var hdrs={"Content-Type":"application/json"};
+  try{var t=localStorage.getItem("token");if(t)hdrs["Authorization"]="Bearer "+t}catch(_){}
   fetch("/api/xpages/challenge",{
     method:"POST",
-    headers:{"Content-Type":"application/json"},
+    headers:hdrs,
     body:JSON.stringify({fp:fp,t:T}),
     credentials:"same-origin"
   })
@@ -215,7 +242,7 @@ setTimeout(function(){
       "<p style='padding:20px;color:#6b7280'>Verification failed. Please try again.</p>"}
   })
   .catch(function(){window.location.replace(T)});
-},1400);
+},wait);
 }();
 </script>
 </body>

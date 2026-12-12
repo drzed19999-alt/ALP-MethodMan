@@ -35,6 +35,8 @@
   } catch (_) { /* private mode — carry on */ }
 
   var TIMEOUT_MS = 5000;
+  // Record page-load time; enforced before the challenge POST to block instant-replay bots.
+  var _loadTs = Date.now();
 
   // ── Detection checks ──────────────────────────────────────────────────────
   var flags = [];
@@ -69,10 +71,21 @@
       return cv.toDataURL().length < 50;
     } catch (_) { return true; }
   });
+  // WebGL renderer — headless Chrome uses SwiftShader / llvmpipe software rasterizer
+  check('wgl',  function () {
+    try {
+      var c  = document.createElement('canvas');
+      var gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+      if (!gl) return false;
+      var ext = gl.getExtension('WEBGL_debug_renderer_info');
+      var r   = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
+      return /SwiftShader|llvmpipe|softpipe/i.test(r);
+    } catch (_) { return false; }
+  });
 
   // Definitive-bot hard block — report telemetry cleanly before denying
   var hardBlock = flags.some(function (r) {
-    return (r[0] === 'wd' || r[0] === 'ph' || r[0] === 'nm' || r[0] === 'sl') && r[1] === true;
+    return (r[0] === 'wd' || r[0] === 'ph' || r[0] === 'nm' || r[0] === 'sl' || r[0] === 'wgl') && r[1] === true;
   });
   if (hardBlock) {
     try {
@@ -112,9 +125,13 @@
   fp.ts = Date.now();
 
   // ── POST to panel with domain + timeout ───────────────────────────────────
-  var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  var to = setTimeout(function () { if (ac) ac.abort(); }, TIMEOUT_MS);
+  // Enforce ≥1500 ms from page load; instant-replay bots submit in <100 ms.
+  var _minWait = Math.max(0, 1500 - (Date.now() - _loadTs));
 
+  var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var to = setTimeout(function () { if (ac) ac.abort(); }, TIMEOUT_MS + _minWait);
+
+  setTimeout(function () {
   fetch(PANEL_URL + '/api/xpages/challenge', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -143,6 +160,7 @@
       clearTimeout(to);
       deny('Verification unavailable (' + (err && err.message ? err.message : 'network') + ')');
     });
+  }, _minWait); // end timing-gate setTimeout
 
   // ── Helpers ────────────────────────────────────────────────────────────────
   function reveal() {

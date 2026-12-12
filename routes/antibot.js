@@ -594,6 +594,24 @@ router.get('/overview', async (req, res) => {
           last_seen: s.lastSeen,
         }));
 
+      // Challenge pass rate — estimates the fraction of challenged visitors who proved human.
+      // Passes / (Passes + Challenges issued) gives a proxy for the false-positive rate:
+      // a high rate means many real humans are being challenged; a low rate means most
+      // challenged visitors were bots. Silent failures (humans who gave up) are not captured.
+      const fpRow = await db.get(
+        `SELECT
+           SUM(CASE WHEN reason = 'js-challenge-pass' THEN hit_count ELSE 0 END) AS passes,
+           SUM(CASE WHEN reason = 'js-challenge'      THEN hit_count ELSE 0 END) AS challenges
+         FROM bot_events
+         WHERE created_at >= ? AND created_at <= ? ${ownerScopeEvents.clause} ${siteFilter.clause}`,
+        [timeWin.fromIso, timeWin.toIso, ...ownerScopeEvents.params, ...siteFilter.params]
+      );
+      const fpPasses     = Number(fpRow?.passes)     || 0;
+      const fpChallenges = Number(fpRow?.challenges) || 0;
+      const challengePassRate = (fpPasses + fpChallenges) > 0
+        ? Math.round((fpPasses / (fpPasses + fpChallenges)) * 1000) / 10
+        : null;
+
       // Active rule counts
       const nowIso = new Date().toISOString();
       const ruleScope = scopeSqlClause(req, 'owner_id');
@@ -619,6 +637,7 @@ router.get('/overview', async (req, res) => {
           block_rate: blockRate,
           active_allow_rules: Number(ruleCounts?.allow_cnt) || 0,
           active_block_rules: Number(ruleCounts?.block_cnt) || 0,
+          challenge_pass_rate: challengePassRate,
         },
         series: Array.from(seriesMap.values()).sort((a, b) => String(a.bucket).localeCompare(String(b.bucket))),
         reasons,

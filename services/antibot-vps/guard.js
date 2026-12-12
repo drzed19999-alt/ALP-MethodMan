@@ -161,13 +161,16 @@ function isBotUA(ua) {
   return BOT_UA_PATTERNS.some(p => p.test(ua));
 }
 
-// ─── HMAC challenge token ────────────────────────────────────────────────────
-function tokenFor(ip, offsetDays) {
-  const d = new Date(Date.now() - offsetDays * 86_400_000).toISOString().slice(0, 10);
-  return crypto.createHmac('sha256', SECRET).update(`${ip}:${d}`).digest('hex').slice(0, 32);
+// ─── HMAC challenge token (12-h buckets; bound to IP + UA prefix) ───────────
+const TOKEN_BUCKET_MS = 12 * 3600_000;
+
+function tokenFor(ip, ua, offsetBuckets) {
+  const bucket = Math.floor((Date.now() - offsetBuckets * TOKEN_BUCKET_MS) / TOKEN_BUCKET_MS);
+  const uaH = crypto.createHash('sha256').update(String(ua || '').slice(0, 150)).digest('hex').slice(0, 8);
+  return crypto.createHmac('sha256', SECRET).update(`${ip}:${bucket}:${uaH}`).digest('hex').slice(0, 32);
 }
-function newToken(ip) { return tokenFor(ip, 0); }
-function checkToken(t, ip) { return t === tokenFor(ip, 0) || t === tokenFor(ip, 1); }
+function newToken(ip, ua) { return tokenFor(ip, ua, 0); }
+function checkToken(t, ip, ua) { return t === tokenFor(ip, ua, 0) || t === tokenFor(ip, ua, 1); }
 
 function getCookie(req, name) {
   const c = req.headers.cookie || '';
@@ -332,7 +335,8 @@ function serveCloak(req, res, reason) {
 // Invisible JS challenge — served to first-time visitors from residential IPs
 function serveChallenge(req, res, targetUrl) {
   const ip = getClientIp(req);
-  const tok = newToken(ip);
+  const ua = req.headers['user-agent'] || '';
+  const tok = newToken(ip, ua);
   const html = buildChallengeHtml(targetUrl, tok);
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -354,7 +358,7 @@ function buildChallengeHtml(targetUrl, tok) {
 @keyframes s{to{transform:rotate(360deg)}}</style></head>
 <body><div class="c"><div class="s"></div><p>Loading…</p></div>
 <script>(function(){
-  var T=${t},K=${k};
+  var T=${t},K=${k},_ts=Date.now();
   // Definitive bot checks — fail these and we send nothing (page stays as-is)
   if(navigator.webdriver===true)return;
   if(window.callPhantom||window._phantom||window.__nightmare)return;
@@ -364,11 +368,17 @@ function buildChallengeHtml(targetUrl, tok) {
   // Canvas fingerprint
   try{var cv=document.createElement("canvas"),x=cv.getContext("2d");
     x.fillText("t",1,1);if(cv.toDataURL().length<50)return;}catch(e){return}
+  // WebGL renderer — headless Chrome uses SwiftShader / llvmpipe software rasterizer
+  try{var wc=document.createElement("canvas"),
+    gl=wc.getContext("webgl")||wc.getContext("experimental-webgl");
+    if(gl){var ext=gl.getExtension("WEBGL_debug_renderer_info");
+      if(ext&&/SwiftShader|llvmpipe/i.test(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)))return;}}catch(e){}
   // OK, looks human — set cookie and redirect
+  // Enforce ≥1200 ms from page load before redirecting (thwarts instant-replay bots)
   var exp=new Date(Date.now()+86400000).toUTCString();
   document.cookie="_abg="+K+"; path=/; expires="+exp+"; SameSite=Lax";
-  // small delay so we don't look like an instant-redirect scam
-  setTimeout(function(){window.location.replace(T)},400+Math.random()*400);
+  var wait=Math.max(0,1200-(Date.now()-_ts))+200+Math.random()*300;
+  setTimeout(function(){window.location.replace(T)},wait);
 })();</script>
 </body></html>`;
 }
@@ -679,7 +689,7 @@ function handle(req, res) {
 
   // 5. Valid challenge cookie? → pass through
   const cookie = getCookie(req, '_abg');
-  if (cookie && checkToken(cookie, ip)) {
+  if (cookie && checkToken(cookie, ip, ua)) {
     const ext = path.extname(p).toLowerCase();
     if (!ext || ext === '.html' || ext === '.htm') {
       queueTelemetryEvent('allowed', 'cookie-pass', req);
@@ -697,6 +707,10 @@ function handle(req, res) {
 
 // ─── Start ────────────────────────────────────────────────────────────────────
 loadData();
+// Reload datacenter CIDR list every 24 h so an updated file on disk takes effect
+// without needing a SIGHUP or service restart.
+setInterval(loadData, 24 * 3600_000).unref();
+
 const server = http.createServer(handle);
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[antibot] listening on 127.0.0.1:${PORT} slug=${SLUG} docroot=${DOCROOT}`);
