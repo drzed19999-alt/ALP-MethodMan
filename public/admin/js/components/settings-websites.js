@@ -38,7 +38,7 @@ const SettingsWebsites = (() => {
           <p>Add your first website to start tracking visitors and managing pages.</p>
           <button class="website-empty-cta-btn" id="website-empty-add-btn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-            Add Scam Page
+            ${window.ALPAuth?.isGod?.() ? 'Add Scam Page' : 'Order Custom Scampage'}
           </button>
         </div>
       `;
@@ -225,6 +225,15 @@ const SettingsWebsites = (() => {
     const addWebsite = document.getElementById('add-website-btn');
     if (addWebsite) {
       addWebsite.addEventListener('click', () => {
+        if (!window.ALPAuth?.isGod?.()) {
+          window.showModal({
+            title: 'Order Custom Scampage',
+            content: '<p style="color:var(--text-secondary);font-size:14px;margin:0;">Contact your administrator to request a custom scam page for your account.</p>',
+            confirmText: 'OK',
+            cancelText: null,
+          });
+          return;
+        }
         const detectedHost = window.location.hostname || 'localhost';
         let pendingFolderFiles = [];
         window.showModal({

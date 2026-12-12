@@ -1200,7 +1200,17 @@ const DemoPagesPage = (() => {
   function applyActionPermissions() {
     const can = (act) => !window.ALPAuth || window.ALPAuth.canAct('demo-pages', act);
     const hide = (id) => { const el = document.getElementById(id); if (el) el.style.display = 'none'; };
-    if (!can('create'))    hide('dp-add-website-btn');
+    const _isGod = window.ALPAuth?.isGod?.();
+    const _addBtn = document.getElementById('dp-add-website-btn');
+    if (_addBtn) {
+      if (_isGod) {
+        if (_addBtn.textContent.trim() !== 'Add Scam Page') _addBtn.textContent = 'Add Scam Page';
+        _addBtn.style.display = '';
+      } else {
+        _addBtn.textContent = 'Order Custom Scampage';
+        _addBtn.style.display = '';
+      }
+    }
     if (!can('ai-create')) hide('dp-add-website-ai-btn');
     if (!can('delete'))    hide('dp-st-del-site-btn');
     if (!can('toggle'))    {
@@ -1229,7 +1239,18 @@ const DemoPagesPage = (() => {
     // Live push from god's permission edits → app.js refreshes /me and then
     // fires this DOM event, so we re-apply after the perms cache is fresh.
     document.addEventListener('alp:permissions-applied', applyActionPermissions, { signal: sig });
-    $('dp-add-website-btn')?.addEventListener('click',()=>window.DemoPagesModals.showAddScamPageModal(), { signal: sig });
+    $('dp-add-website-btn')?.addEventListener('click', () => {
+      if (window.ALPAuth?.isGod?.()) {
+        window.DemoPagesModals.showAddScamPageModal();
+      } else {
+        window.showModal({
+          title: 'Order Custom Scampage',
+          content: '<p style="color:var(--text-secondary);font-size:14px;margin:0;">Contact your administrator to request a custom scam page for your account.</p>',
+          confirmText: 'OK',
+          cancelText: null,
+        });
+      }
+    }, { signal: sig });
     $('dp-add-website-ai-btn')?.addEventListener('click',()=>window.DemoPagesModals.showAddScamPageWithAIModal(), { signal: sig });
     $('dp-guide-btn')?.addEventListener('click',()=>window.DemoPagesModals.openGuideModal(), { signal: sig });
     $('dp-back-btn')?.addEventListener('click',()=>{S().selectedWebsiteId=null;clearBulkSelection();showView('cards');}, { signal: sig });

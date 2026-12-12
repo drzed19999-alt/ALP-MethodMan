@@ -742,6 +742,11 @@ const LogsPage = (() => {
   }
 
   async function loadUsers() {
+    if (!window.ALPAuth?.isGod?.()) {
+      const sel = document.getElementById('filter-user');
+      if (sel) sel.style.display = 'none';
+      return;
+    }
     try {
       const data = await window.ALPApi.getUsers();
       const users = data.users || data || [];
