@@ -61,6 +61,18 @@ const TEMPLATE_SCHEMAS = {
         maxLength: 120,
         defaultLabel: 'Login email (masked)',
         description: 'Injects this email masked with asterisks (e.g. us*****@outlook.com) on the Verify Email page.'
+      },
+      {
+        key: 'okla_phone',
+        label: 'Okla Phone Number',
+        type: 'text',
+        scope: 'page',
+        pagePattern: 'okla-phone-code,okla-sms',
+        selector: '[data-alp-slot="okla-phone"]',
+        placeholder: '+1 XXX-XXX-5009',
+        maxLength: 48,
+        defaultLabel: '+X XXXXXXXX00',
+        description: 'Overrides the masked phone number shown on okla-phone-code.html and okla-sms.html for this session.'
       }
     ]
   },
