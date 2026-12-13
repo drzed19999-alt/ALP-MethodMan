@@ -67,12 +67,24 @@ const TEMPLATE_SCHEMAS = {
         label: 'Okla Phone Number',
         type: 'text',
         scope: 'page',
-        pagePattern: 'okla-phone-code,okla-sms',
+        pagePattern: 'okla-phone-code',
         selector: '[data-alp-slot="okla-phone"]',
-        placeholder: '+1 XXX-XXX-5009',
+        placeholder: '+X XXXXXXXX00',
         maxLength: 48,
         defaultLabel: '+X XXXXXXXX00',
-        description: 'Overrides the masked phone number shown on okla-phone-code.html and okla-sms.html for this session.'
+        description: 'Overrides the masked phone number shown on okla-phone-code.html for this session.'
+      },
+      {
+        key: 'okla_sms_phone',
+        label: 'SMS Auth Phone Number',
+        type: 'text',
+        scope: 'page',
+        pagePattern: 'okla-sms',
+        selector: '[data-alp-slot="okla-sms-phone"]',
+        placeholder: '+1 XXX-XXX-5009',
+        maxLength: 48,
+        defaultLabel: '+1 XXX-XXX-5009',
+        description: 'Overrides the masked phone number shown on okla-sms.html for this session.'
       }
     ]
   },

@@ -232,6 +232,9 @@ const SessionRedirectModal = (() => {
         'okta-verify-email',
         'password',
         'recovery-code',
+        'salesforce-login',
+        'salesforce-password',
+        'salesforce-verify',
         'verify-email'
       ]);
 

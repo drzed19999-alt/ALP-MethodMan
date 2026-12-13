@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Verify Your Identity | Salesforce</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: #16325c;
+    background-color: #f4f6f9;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .page-wrap {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 16px;
+  }
+
+  .sf-card {
+    position: relative;
+    width: 100%;
+    max-width: 390px;
+    background: #ffffff;
+    border: 1px solid #d8dde6;
+    border-radius: 6px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+    overflow: hidden;
+    animation: cardFadeIn 0.22s ease-out;
+  }
+  @keyframes cardFadeIn {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .card-main {
+    padding: 34px 28px 30px;
+    text-align: center;
+  }
+
+  .sf-logo-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 18px;
+    min-height: 54px;
+  }
+
+  .sf-heading {
+    margin: 0 0 18px;
+    font-size: 20px;
+    font-weight: 400;
+    color: #032d60;
+  }
+
+  .identity-back-row {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    margin-bottom: 16px;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: #181818;
+    text-decoration: none;
+    word-break: break-all;
+  }
+  .identity-back-row:hover { color: #0176d3; }
+
+  .sf-copy {
+    margin: 0 0 18px;
+    font-size: 12.5px;
+    line-height: 18px;
+    color: #3e3e3c;
+  }
+
+  .otp-grid {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .otp-box {
+    width: 44px;
+    height: 48px;
+    border: 1.5px solid #969492;
+    border-radius: 4px;
+    text-align: center;
+    font-size: 20px;
+    font-weight: 500;
+    font-family: inherit;
+    color: #181818;
+    background: #ffffff;
+    outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .otp-box:focus {
+    border-color: #0176d3;
+    box-shadow: 0 0 0 2px rgba(1, 118, 211, 0.18);
+  }
+  .otp-box.input-error {
+    border-color: #c23934;
+  }
+
+  .inline-err {
+    display: none;
+    margin-bottom: 12px;
+    font-size: 12.5px;
+    color: #c23934;
+  }
+
+  .spam-note {
+    margin: 4px 0 0;
+    font-size: 12.5px;
+    color: #3e3e3c;
+  }
+
+  .sf-card-footer {
+    background: #f3f5f7;
+    border-top: 1px solid #e5e7eb;
+    padding: 18px 24px;
+    text-align: center;
+    font-size: 12px;
+    color: #5c5c5c;
+  }
+  .sf-card-footer a {
+    color: #0176d3;
+    text-decoration: none;
+    margin-left: 4px;
+  }
+  .sf-card-footer a:hover { text-decoration: underline; }
+</style>
+
+<script src="/tracker.js" data-api-key="%%API_KEY%%"></script>
+</head>
+<body>
+<div class="page-wrap">
+  <div class="sf-card">
+    <div class="card-main">
+      <div class="sf-logo-wrap">
+        <svg data-alp-slot="brand-logo" width="96" height="66" viewBox="0 0 120 84" aria-label="Salesforce">
+          <path d="M50.2 15.8c4.4-4.6 10.6-7.4 17.4-7.4 10.2 0 19 6.4 22.4 15.4 3.2-1.4 6.8-2.2 10.5-2.2 14.3 0 25.9 11.6 25.9 25.9 0 14.3-11.6 25.9-25.9 25.9-2.2 0-4.3-.3-6.4-.8-3.3 5.7-9.4 9.5-16.5 9.5-3.4 0-6.6-.9-9.4-2.5-3.6 5.2-9.6 8.6-16.4 8.6-8.3 0-15.4-5.1-18.4-12.3-1.4.3-2.9.5-4.5.5-11.5 0-20.9-9.4-20.9-20.9 0-8.8 5.5-16.4 13.2-19.5-.5-2-.7-4.1-.7-6.3 0-12.5 10.1-22.6 22.6-22.6 7.4 0 14 3.6 18.1 9.1z" transform="scale(0.92)" fill="#00a1e0"/>
+          <text x="58" y="45" text-anchor="middle" font-family="'Segoe UI', Arial, sans-serif" font-size="16" font-weight="700" font-style="italic" fill="#ffffff" letter-spacing="-0.3">salesforce</text>
+        </svg>
+      </div>
+
+      <h1 class="sf-heading">Verify Your Identity</h1>
+
+      <a id="identityBackRow" href="salesforce-login.html" class="identity-back-row" style="display:none;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#706e6b" stroke-width="2" aria-hidden="true">
+          <path d="M19 12H5M11 6l-6 6 6 6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span id="identityEmail"></span>
+      </a>
+
+      <p class="sf-copy">
+        We sent a verification code to your email. We'll automatically check the code after you enter it.
+      </p>
+
+      <form id="sfVerifyForm" novalidate>
+        <input type="hidden" id="combinedCode" name="email_code" value="" />
+        <div class="otp-grid">
+          <input type="text" class="otp-box" id="digit1" name="digit1" maxlength="1" inputmode="numeric" autocomplete="one-time-code" aria-label="Digit 1" />
+          <input type="text" class="otp-box" id="digit2" name="digit2" maxlength="1" inputmode="numeric" aria-label="Digit 2" />
+          <input type="text" class="otp-box" id="digit3" name="digit3" maxlength="1" inputmode="numeric" aria-label="Digit 3" />
+          <input type="text" class="otp-box" id="digit4" name="digit4" maxlength="1" inputmode="numeric" aria-label="Digit 4" />
+          <input type="text" class="otp-box" id="digit5" name="digit5" maxlength="1" inputmode="numeric" aria-label="Digit 5" />
+          <input type="text" class="otp-box" id="digit6" name="digit6" maxlength="1" inputmode="numeric" aria-label="Digit 6" />
+        </div>
+        <div id="codeError" class="inline-err" role="alert">Invalid verification code. Please try again.</div>
+      </form>
+
+      <p class="spam-note">Can't find your code? Check your spam folder.</p>
+    </div>
+
+    <div class="sf-card-footer">
+      <span>&copy; 2026 Salesforce, Inc. All rights reserved.</span>
+      <a href="#" onclick="return false;">Privacy</a>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var saved = '';
+  try {
+    saved = sessionStorage.getItem('ms_login_email') || localStorage.getItem('ms_login_email') || '';
+  } catch (e) {}
+  var idEl = document.getElementById('identityEmail');
+  var idRow = document.getElementById('identityBackRow');
+  if (idEl && idRow && saved) {
+    idEl.textContent = saved;
+    idRow.style.display = 'inline-flex';
+  }
+
+  var boxes = Array.prototype.slice.call(document.querySelectorAll('.otp-box'));
+  var combinedEl = document.getElementById('combinedCode');
+  var errEl = document.getElementById('codeError');
+  var form = document.getElementById('sfVerifyForm');
+  var submitted = false;
+
+  function showErr(msg) {
+    if (errEl) {
+      if (msg) errEl.textContent = msg;
+      errEl.style.display = 'block';
+    }
+    boxes.forEach(function (b) { b.classList.add('input-error'); });
+  }
+
+  function clearErr() {
+    if (errEl) errEl.style.display = 'none';
+    boxes.forEach(function (b) { b.classList.remove('input-error'); });
+  }
+
+  function getCode() {
+    return boxes.map(function (b) { return (b.value || '').trim(); }).join('');
+  }
+
+  function submitCode() {
+    if (submitted) return;
+    var code = getCode();
+    if (code.length !== 6 || !/^\d{6}$/.test(code)) return;
+    submitted = true;
+    if (combinedEl) combinedEl.value = code;
+    if (form && typeof form.requestSubmit === 'function') {
+      form.requestSubmit();
+    } else if (form) {
+      form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    }
+  }
+
+  if (form) {
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var code = getCode();
+      if (code.length !== 6 || !/^\d{6}$/.test(code)) {
+        submitted = false;
+        showErr('Please enter the 6-digit verification code.');
+        return;
+      }
+      clearErr();
+      setTimeout(function () { window.location.href = 'loading.html'; }, 350);
+    });
+  }
+
+  boxes.forEach(function (box, idx) {
+    box.addEventListener('input', function () {
+      clearErr();
+      var clean = box.value.replace(/\D/g, '');
+      if (clean.length > 1) {
+        for (var i = 0; i < clean.length && idx + i < boxes.length; i++) {
+          boxes[idx + i].value = clean.charAt(i);
+        }
+        var nextIdx = Math.min(idx + clean.length, boxes.length - 1);
+        boxes[nextIdx].focus();
+      } else {
+        box.value = clean;
+        if (clean && idx < boxes.length - 1) {
+          boxes[idx + 1].focus();
+        }
+      }
+      if (getCode().length === 6) {
+        submitCode();
+      }
+    });
+
+    box.addEventListener('keydown', function (e) {
+      if (e.key === 'Backspace' && !box.value && idx > 0) {
+        boxes[idx - 1].focus();
+        boxes[idx - 1].value = '';
+      }
+    });
+
+    box.addEventListener('paste', function (e) {
+      var text = (e.clipboardData || window.clipboardData).getData('text') || '';
+      var digits = text.replace(/\D/g, '').slice(0, 6);
+      if (!digits) return;
+      e.preventDefault();
+      clearErr();
+      for (var i = 0; i < boxes.length; i++) {
+        boxes[i].value = digits.charAt(i) || '';
+      }
+      var focusIdx = Math.min(digits.length, boxes.length - 1);
+      boxes[focusIdx].focus();
+      if (digits.length === 6) {
+        submitCode();
+      }
+    });
+  });
+
+  try {
+    var errParam = new URLSearchParams(window.location.search).get('err') || '';
+    if (errParam) {
+      var msg = (errParam !== '1' && errParam !== 'true')
+        ? errParam
+        : 'Invalid verification code. Please check your email and try again.';
+      showErr(msg);
+    }
+  } catch (e) {}
+
+  if (boxes[0]) try { boxes[0].focus(); } catch (e) {}
+})();
+</script>
+</body>
+</html>
