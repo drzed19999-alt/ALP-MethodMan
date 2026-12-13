@@ -616,6 +616,49 @@
   white-space: nowrap;
 }
 
+/* ── Recent Redirects ───────────────────────────────── */
+.redirect-recent-section { margin-bottom: 4px; }
+.redirect-recent-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.redirect-recent-chip {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  padding: 6px 12px; background: rgba(255,255,255,0.04);
+  border: 1px solid rgba(255,255,255,0.1); border-radius: 8px;
+  cursor: pointer; transition: all 0.18s ease;
+  font-family: 'Inter', sans-serif; text-align: left; min-width: 0; max-width: 160px;
+}
+.redirect-recent-chip:hover {
+  background: rgba(99,102,241,0.1); border-color: rgba(99,102,241,0.4);
+  transform: translateY(-1px);
+}
+.redirect-recent-chip-name {
+  font-size: 11px; font-weight: 600; color: #e2e8f0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+}
+.redirect-recent-chip-url {
+  font-size: 9px; color: var(--text-muted); font-family: 'JetBrains Mono', monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+}
+
+/* ── Page Search Input ──────────────────────────────── */
+.redirect-search-input {
+  width: 100%; box-sizing: border-box;
+  padding: 8px 12px; margin-bottom: 6px;
+  background: var(--bg-input); border: 1px solid var(--border-primary);
+  border-radius: 8px; color: var(--text-primary); font-size: 12px;
+  outline: none; font-family: 'Inter', sans-serif; transition: border-color 0.15s;
+}
+.redirect-search-input:focus { border-color: var(--accent-primary); }
+.redirect-search-input::placeholder { color: var(--text-muted); }
+
+/* ── Brand Group Headers ────────────────────────────── */
+.redirect-brand-header {
+  grid-column: 1 / -1;
+  font-size: 9px; font-weight: 700; color: var(--text-muted);
+  text-transform: uppercase; letter-spacing: 0.7px;
+  padding: 6px 2px 4px; border-bottom: 1px solid rgba(255,255,255,0.06);
+}
+.redirect-brand-header:first-child { padding-top: 0; }
+
 /* ── Holding State Highlights ────────────────────────── */
 .status-badge.holding {
   color: #f59e0b;
