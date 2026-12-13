@@ -722,6 +722,7 @@ const DemoPagesPage = (() => {
     showView('workspace');
     initUpload(id, site?site.demo_slug:null);
     loadPages();
+    updateMicrosoftTabs();
   }
 
   // ─── Upload zone ───────────────────────────────────────────────────────────
@@ -1180,6 +1181,7 @@ const DemoPagesPage = (() => {
               S().selectedWebsiteId = null;
               showView('cards');
               renderSiteCards();
+              updateMicrosoftTabs();
             };
             if (res && res.session_id && window.AlpTerminal?.streamModal) {
               window.AlpTerminal.streamModal({
@@ -1201,6 +1203,25 @@ const DemoPagesPage = (() => {
   // ─── Top-level tabs (Sites / Email Logos / Onion Site) ────────────────────
   let _topTab = 'sites';
   let _topTabDestroy = null;
+
+  function isMicrosoftSite(site) {
+    if (!site) return false;
+    const slug = (site.demo_slug || '').toLowerCase();
+    const name = (site.name || '').toLowerCase();
+    return slug.includes('microsoft') || name.includes('microsoft');
+  }
+
+  function updateMicrosoftTabs() {
+    const site = S().websites.find(w => String(w.id) === String(S().selectedWebsiteId));
+    const show = isMicrosoftSite(site);
+    ['email-logos', 'onion-site'].forEach(tab => {
+      const btn = document.querySelector(`.dp-top-tab[data-top-tab="${tab}"]`);
+      if (btn) btn.style.display = show ? '' : 'none';
+    });
+    if (!show && (_topTab === 'email-logos' || _topTab === 'onion-site')) {
+      switchTopTab('sites');
+    }
+  }
 
   function switchTopTab(name) {
     if (_topTab === name) return;
@@ -1320,6 +1341,7 @@ const DemoPagesPage = (() => {
     document.querySelectorAll('.dp-top-tab').forEach(btn => {
       btn.addEventListener('click', () => switchTopTab(btn.dataset.topTab), { signal: sig });
     });
+    updateMicrosoftTabs();
     loadWebsites().then(applyActionPermissions);
     // Re-apply permissions any time the site cards or workspace re-render.
     // Cheap enough to run on every click bubble that could trigger a render.
@@ -1341,7 +1363,7 @@ const DemoPagesPage = (() => {
     }, { signal: sig });
     $('dp-add-website-ai-btn')?.addEventListener('click',()=>window.DemoPagesModals.showAddScamPageWithAIModal(), { signal: sig });
     $('dp-guide-btn')?.addEventListener('click',()=>window.DemoPagesModals.openGuideModal(), { signal: sig });
-    $('dp-back-btn')?.addEventListener('click',()=>{S().selectedWebsiteId=null;clearBulkSelection();showView('cards');}, { signal: sig });
+    $('dp-back-btn')?.addEventListener('click',()=>{S().selectedWebsiteId=null;clearBulkSelection();showView('cards');updateMicrosoftTabs();}, { signal: sig });
     // Search bar
     document.addEventListener('input', e => {
       if (e.target.id === 'dp-site-search') renderSiteCards();
