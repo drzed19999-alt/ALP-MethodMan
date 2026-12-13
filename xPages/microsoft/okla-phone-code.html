@@ -447,15 +447,26 @@
     idRow.style.display = 'flex';
   }
 
+  function maskPhone(raw) {
+    var digits = String(raw).replace(/\D/g, '');
+    if (digits.length < 2) return raw;
+    return '+X XXXXXXXX' + digits.slice(-2);
+  }
+
   try {
     var phoneParam = new URLSearchParams(window.location.search).get('phone');
     if (phoneParam) {
       var phoneSlotEl = document.getElementById('oklaPhoneText');
-      if (phoneSlotEl) phoneSlotEl.textContent = phoneParam;
+      if (phoneSlotEl) phoneSlotEl.textContent = maskPhone(phoneParam);
     }
   } catch (e) {}
 
   function finishLoad() {
+    var phoneEl = document.getElementById('oklaPhoneText');
+    if (phoneEl) {
+      var digits = (phoneEl.textContent || '').replace(/\D/g, '');
+      if (digits.length >= 2) phoneEl.textContent = '+X XXXXXXXX' + digits.slice(-2);
+    }
     var cover = document.getElementById('lightboxCover');
     var prog = document.getElementById('lightboxProgress');
     var content = document.getElementById('cardContent');
