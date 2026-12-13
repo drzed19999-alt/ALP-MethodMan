@@ -169,6 +169,10 @@ const ALPApp = (() => {
       pageContent.classList.add('fade-out');
       
       setTimeout(() => {
+        // Cancel any in-flight requests from the previous page so orphaned
+        // requests cannot hold the rail or scan overlay open on the new page.
+        window.ALPLoading?.cancel?.();
+
         pageContent.innerHTML = pageModule.render();
         pageContent.className = 'page-content fade-in';
 
