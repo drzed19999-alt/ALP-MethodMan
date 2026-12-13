@@ -1205,6 +1205,9 @@ const DemoPagesPage = (() => {
   function switchTopTab(name) {
     if (_topTab === name) return;
     if (_topTabDestroy) { try { _topTabDestroy(); } catch (_) {} _topTabDestroy = null; }
+    // Cancel any in-flight requests from the previous tab so they cannot
+    // hold the scan overlay open after the new tab's content is already rendered.
+    window.ALPLoading?.cancel?.();
     _topTab = name;
     document.querySelectorAll('.dp-top-tab').forEach(b => {
       b.classList.toggle('dp-top-tab--active', b.dataset.topTab === name);

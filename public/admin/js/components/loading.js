@@ -14,6 +14,7 @@
 class ALPLoadingManager {
   constructor() {
     this._count     = 0;       // in-flight request counter
+    this._gen       = 0;       // generation — incremented on cancel() to invalidate old requests
     this._progress  = 0;       // rail fill 0-100
     this._rail      = null;    // .alp-rail DOM node
     this._fill      = null;    // .alp-rail__fill DOM node
@@ -44,20 +45,39 @@ class ALPLoadingManager {
 
   // ─── Public: request lifecycle (called by ALPApi) ──────────────────
 
+  /** Returns a generation token the caller must pass back to done(). */
   start() {
     this._count++;
     if (this._count === 1) {
       clearTimeout(this._endTimer);
       this._beginRail();
     }
+    return this._gen;
   }
 
-  done() {
+  /** Pass the token returned by start() so stale requests are ignored. */
+  done(gen) {
+    if (gen !== undefined && gen !== this._gen) return;
     this._count = Math.max(0, this._count - 1);
     if (this._count === 0) {
       this._finishRail();
       this._hideScan();
     }
+  }
+
+  /**
+   * Invalidate all in-flight requests and immediately clear the overlay.
+   * Call this when navigating between top-level tabs so orphaned requests
+   * from the previous view cannot hold the scan overlay open.
+   */
+  cancel() {
+    this._gen++;
+    this._count = 0;
+    clearInterval(this._trickle);
+    clearTimeout(this._endTimer);
+    clearTimeout(this._scanTimer);
+    this._finishRail();
+    this._hideScan();
   }
 
   // ─── Public: button action state ───────────────────────────────────
