@@ -47,8 +47,6 @@ const ALPSidebar = (() => {
 
     { group: 'Ops' },
     { page: 'demo-pages',      label: 'Sites',           icon: 'websites',  gate: 'super_admin' },
-    { page: 'email-logos',     label: 'Email Logos',     icon: 'emailLogo' },
-    { page: 'companies',       label: 'Companies',       icon: 'companies' },
     { page: 'domains',         label: 'Domains',         icon: 'domains' },
     { page: 'vps',             label: 'Servers',          icon: 'vps' },
     { page: 'captured-data',   label: 'Captures',        icon: 'captured' },

@@ -67,6 +67,12 @@ const ALPApp = (() => {
       return;
     }
 
+    // Pages moved into Sites tabs — redirect to Sites
+    if (['email-logos', 'companies'].includes(hash)) {
+      window.location.hash = '#/demo-pages';
+      return;
+    }
+
     // Restricted pages — redirect users without required role to dashboard
     const godOnlyPages = ['funnel', 'user-management'];
     if (godOnlyPages.includes(hash) && !window.ALPAuth.isGod()) {
@@ -130,8 +136,6 @@ const ALPApp = (() => {
         'dashboard':       'Command Center',
         'sessions':        'Live Feed',
         'demo-pages':      'Sites',
-        'email-logos':     'Email Logos',
-        'companies':       'Companies & Countdowns',
         'domains':         'Domains',
         'vps':             'Servers',
         'captured-data':   'Captures',

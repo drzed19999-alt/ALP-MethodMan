@@ -41,6 +41,27 @@ const DemoPagesPage = (() => {
   function render() {
     return `
       <div class="dp-page" id="demo-pages-root">
+
+        <!-- ── Top-level tab bar ──────────────────────────────────────────── -->
+        <div class="dp-top-tab-bar">
+          <button class="dp-top-tab dp-top-tab--active" data-top-tab="sites">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            Sites
+          </button>
+          <button class="dp-top-tab" data-top-tab="email-logos">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M22 7l-10 7L2 7"/></svg>
+            Email Logos
+          </button>
+          <button class="dp-top-tab" data-top-tab="onion-site">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4M9 9v.01M9 13v.01M9 17v.01"/></svg>
+            Onion Site
+          </button>
+          <div class="dp-top-tab-line"></div>
+        </div>
+
+        <!-- ── Top panels ─────────────────────────────────────────────────── -->
+        <div id="dp-top-panel-sites">
+
         <!-- Card Grid View -->
         <div id="dp-view-cards" class="dp-view dp-view--active">
           <!-- Gold-rush hero header -->
@@ -261,7 +282,34 @@ const DemoPagesPage = (() => {
 
           </div><!-- /panels-wrap -->
         </div><!-- /workspace -->
-      </div>
+        </div><!-- /dp-top-panel-sites -->
+
+        <!-- Email Logos panel -->
+        <div id="dp-top-panel-email-logos" style="display:none;"></div>
+
+        <!-- Onion Site panel -->
+        <div id="dp-top-panel-onion-site" style="display:none;"></div>
+
+      </div><!-- /dp-page -->
+
+      <style>
+        .dp-top-tab-bar {
+          display: flex; align-items: center; gap: 2px;
+          border-bottom: 1px solid var(--border-color);
+          margin-bottom: 20px; position: relative;
+        }
+        .dp-top-tab {
+          display: inline-flex; align-items: center; gap: 7px;
+          padding: 9px 16px; border: none; background: none;
+          font-size: 13px; font-weight: 600; color: var(--text-tertiary);
+          cursor: pointer; border-bottom: 2px solid transparent;
+          margin-bottom: -1px; border-radius: 0; transition: color .15s;
+          white-space: nowrap;
+        }
+        .dp-top-tab:hover { color: var(--text-secondary); }
+        .dp-top-tab--active { color: var(--accent-primary); border-bottom-color: var(--accent-primary); }
+        .dp-top-tab-line { flex: 1; }
+      </style>
     `;
   }
 
@@ -1150,6 +1198,38 @@ const DemoPagesPage = (() => {
     });
   }
 
+  // ─── Top-level tabs (Sites / Email Logos / Onion Site) ────────────────────
+  let _topTab = 'sites';
+  let _topTabDestroy = null;
+
+  function switchTopTab(name) {
+    if (_topTab === name) return;
+    if (_topTabDestroy) { try { _topTabDestroy(); } catch (_) {} _topTabDestroy = null; }
+    _topTab = name;
+    document.querySelectorAll('.dp-top-tab').forEach(b => {
+      b.classList.toggle('dp-top-tab--active', b.dataset.topTab === name);
+    });
+    ['sites', 'email-logos', 'onion-site'].forEach(t => {
+      const p = document.getElementById(`dp-top-panel-${t}`);
+      if (p) p.style.display = t === name ? '' : 'none';
+    });
+    if (name === 'email-logos') {
+      const p = document.getElementById('dp-top-panel-email-logos');
+      if (p && window.EmailLogosPage) {
+        p.innerHTML = window.EmailLogosPage.render();
+        window.EmailLogosPage.init();
+        _topTabDestroy = window.EmailLogosPage.destroy;
+      }
+    } else if (name === 'onion-site') {
+      const p = document.getElementById('dp-top-panel-onion-site');
+      if (p && window.CompaniesPage) {
+        p.innerHTML = window.CompaniesPage.render();
+        window.CompaniesPage.init();
+        _topTabDestroy = window.CompaniesPage.destroy;
+      }
+    }
+  }
+
   // ─── Styles ────────────────────────────────────────────────────────────────
   function injectStyles() {
     window.DemoPagesStyles.injectStyles();
@@ -1230,8 +1310,13 @@ const DemoPagesPage = (() => {
     const sig = _dpAC.signal;
 
     S().selectedWebsiteId=null; S().websites=[]; S().pages=[];
-    _currentTab='upload'; _siteFiles=[];
+    _currentTab='upload'; _siteFiles=[]; _topTab='sites'; _topTabDestroy=null;
     injectStyles();
+
+    // Top-level tabs
+    document.querySelectorAll('.dp-top-tab').forEach(btn => {
+      btn.addEventListener('click', () => switchTopTab(btn.dataset.topTab), { signal: sig });
+    });
     loadWebsites().then(applyActionPermissions);
     // Re-apply permissions any time the site cards or workspace re-render.
     // Cheap enough to run on every click bubble that could trigger a render.
@@ -1366,7 +1451,8 @@ const DemoPagesPage = (() => {
 
   function destroy(){
     if (_dpAC) { _dpAC.abort(); _dpAC = null; }
-    S().selectedWebsiteId=null;S().websites=[];S().pages=[];_siteFiles=[];
+    if (_topTabDestroy) { try { _topTabDestroy(); } catch (_) {} _topTabDestroy = null; }
+    S().selectedWebsiteId=null;S().websites=[];S().pages=[];_siteFiles=[];_topTab='sites';
   }
   return {render,init,destroy,repaintGrid,refreshAndSelect,showOrphanedModal,checkOrphanedPages,switchTab,loadPages};
 })();
