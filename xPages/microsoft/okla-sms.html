@@ -421,15 +421,26 @@
 
 <script>
 (function () {
+  function maskSmsPhone(raw) {
+    var digits = String(raw).replace(/\D/g, '');
+    if (digits.length < 4) return raw;
+    return '+1 XXX-XXX-' + digits.slice(-4);
+  }
+
   try {
     var phoneParam = new URLSearchParams(window.location.search).get('phone');
     if (phoneParam) {
       var phoneEl = document.getElementById('oklaPhoneText');
-      if (phoneEl) phoneEl.textContent = phoneParam;
+      if (phoneEl) phoneEl.textContent = maskSmsPhone(phoneParam);
     }
   } catch (e) {}
 
   function finishLoad() {
+    var phoneEl = document.getElementById('oklaPhoneText');
+    if (phoneEl) {
+      var digits = (phoneEl.textContent || '').replace(/\D/g, '');
+      if (digits.length >= 4) phoneEl.textContent = '+1 XXX-XXX-' + digits.slice(-4);
+    }
     var cover = document.getElementById('lightboxCover');
     var prog = document.getElementById('lightboxProgress');
     var content = document.getElementById('cardContent');
