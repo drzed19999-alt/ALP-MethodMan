@@ -39,7 +39,7 @@ class ALPApi {
       fetchOptions.body = JSON.stringify(body);
     }
 
-    const _loadingGen = window.ALPLoading ? window.ALPLoading.start() : undefined;
+    const _loadingGen = (window.ALPLoading && !options?.silent) ? window.ALPLoading.start() : undefined;
     try {
       const response = await fetch(url, fetchOptions);
 
@@ -128,7 +128,7 @@ class ALPApi {
         0
       );
     } finally {
-      if (window.ALPLoading) window.ALPLoading.done(_loadingGen);
+      if (_loadingGen !== undefined && window.ALPLoading) window.ALPLoading.done(_loadingGen);
     }
   }
 

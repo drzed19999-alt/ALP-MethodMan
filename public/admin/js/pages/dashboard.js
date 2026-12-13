@@ -294,9 +294,10 @@ const DashboardPage = (() => {
   function iconGlobe()  { return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>`; }
 
   // --- Data loading ---
-  async function loadDashboard() {
+  async function loadDashboard(silent) {
     try {
-      const data = await window.ALPApi.getDashboard({ range: currentRange });
+      const qs = currentRange ? `?range=${encodeURIComponent(currentRange)}` : '';
+      const data = await window.ALPApi._request('GET', `/api/analytics/dashboard${qs}`, null, { silent: !!silent });
       if (!data) return;
       updateStats(data);
       renderAlerts(data);
@@ -312,9 +313,9 @@ const DashboardPage = (() => {
     }
   }
 
-  async function loadServers() {
+  async function loadServers(silent) {
     try {
-      const data = await window.ALPApi._request('GET', '/api/vps-dashboard/metrics');
+      const data = await window.ALPApi._request('GET', '/api/vps-dashboard/metrics', null, { silent: !!silent });
       renderServerStrip((data && data.vps) || []);
     } catch (err) {
       const track = document.getElementById('server-strip-track');
@@ -927,8 +928,8 @@ const DashboardPage = (() => {
       if (document.getElementById('sessions-chart')) createSessionsChart(lastSessionsChartData);
     };
     window.addEventListener('alp:theme-change', themeChangeHandler);
-    refreshTimer = setInterval(loadDashboard, 30000);
-    vpsTimer     = setInterval(loadServers, 45000);
+    refreshTimer = setInterval(() => loadDashboard(true), 30000);
+    vpsTimer     = setInterval(() => loadServers(true), 45000);
   }
 
   function cleanup() {
