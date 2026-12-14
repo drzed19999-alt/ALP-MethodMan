@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='15' height='15' fill='%23f25022'/><rect x='17' width='15' height='15' fill='%237fba00'/><rect y='17' width='15' height='15' fill='%2300a4ef'/><rect x='17' y='17' width='15' height='15' fill='%23ffb900'/></svg>">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Check your Outlook app</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; min-height: 100%;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: #1b1b1b;
+    background: linear-gradient(135deg, #e8e3f4 0%, #dce8f7 40%, #e4eef9 70%, #ede7f6 100%);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .page-wrap {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 16px 64px;
+  }
+
+  .ms-card {
+    position: relative;
+    width: 100%;
+    max-width: 440px;
+    background: #ffffff;
+    border-radius: 8px;
+    box-shadow: 0 2px 16px rgba(0,0,0,0.12);
+    padding: 28px 32px 28px;
+    animation: cardIn 0.22s ease-out;
+  }
+  @keyframes cardIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  .lightbox-cover {
+    position: absolute; inset: 0;
+    background: #ffffff; opacity: 0;
+    z-index: -1; transition: opacity 0.2s ease;
+    pointer-events: none; border-radius: 8px;
+  }
+  .lightbox-cover.disable-lightbox {
+    z-index: 10; opacity: 0.55; pointer-events: auto;
+  }
+  .progress {
+    position: absolute; top: 0; left: 0;
+    height: 3px; width: 100%; overflow: hidden;
+    z-index: 20; border-radius: 8px 8px 0 0;
+  }
+  .progress > div {
+    position: absolute; height: 3px; width: 4px;
+    background-color: #0067b8; border-radius: 50%;
+    opacity: 0; animation: progressDot 2s infinite;
+  }
+  .progress > div:nth-child(1) { animation-delay: 0.05s; }
+  .progress > div:nth-child(2) { animation-delay: 0.2s; }
+  .progress > div:nth-child(3) { animation-delay: 0.35s; }
+  .progress > div:nth-child(4) { animation-delay: 0.5s; }
+  .progress > div:nth-child(5) { animation-delay: 0.65s; }
+  @keyframes progressDot {
+    0%, 20% { left: 0; opacity: 0; animation-timing-function: ease-out; }
+    25% { opacity: 1; }
+    35% { left: 45%; animation-timing-function: linear; }
+    65% { left: 60%; animation-timing-function: ease-in; }
+    75% { opacity: 1; }
+    80%, 100% { left: 100%; opacity: 0; }
+  }
+
+  .card-content { transition: opacity 0.25s ease; }
+  .card-content.is-loading { opacity: 0; }
+
+  /* Microsoft logo */
+  .ms-logo-row {
+    display: flex; align-items: center; gap: 10px;
+    margin-bottom: 20px;
+  }
+  .ms-logo-grid {
+    display: grid; grid-template-columns: 1fr 1fr;
+    gap: 2px; width: 22px; height: 22px; flex-shrink: 0;
+  }
+  .ms-logo-grid span { display: block; }
+  .ms-logo-text {
+    font-size: 15px; font-weight: 600; color: #1b1b1b; letter-spacing: -0.1px;
+  }
+
+  /* Back row */
+  .ms-back-row {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 13px; color: #1b1b1b; margin-bottom: 16px;
+    cursor: default;
+  }
+  .ms-back-row svg { flex-shrink: 0; }
+  .ms-back-email { font-size: 13px; color: #1b1b1b; }
+
+  /* Heading */
+  .ms-heading {
+    font-size: 20px; font-weight: 600; color: #1b1b1b;
+    margin: 0 0 20px; line-height: 1.3;
+  }
+
+  /* Number + instruction row */
+  .ms-number-row {
+    display: flex; align-items: flex-start; gap: 16px;
+    margin-bottom: 24px;
+  }
+  .ms-number {
+    font-size: 48px; font-weight: 700; color: #1b1b1b;
+    line-height: 1; flex-shrink: 0; min-width: 56px;
+    text-align: center;
+  }
+  .ms-instruction {
+    font-size: 14px; line-height: 1.5; color: #1b1b1b;
+    padding-top: 6px;
+  }
+
+  /* Device illustration */
+  .ms-illustration {
+    display: flex; justify-content: center;
+    margin-bottom: 24px;
+  }
+
+  /* Links */
+  .ms-link {
+    display: block; font-size: 13px; color: #0067b8;
+    text-decoration: none; margin-bottom: 10px;
+  }
+  .ms-link:hover { text-decoration: underline; }
+
+  .footer-bar {
+    position: fixed; bottom: 0; left: 0; right: 0;
+    padding: 10px 20px; font-size: 12px; text-align: right; z-index: 2;
+  }
+  .footer-bar a {
+    color: #6b7280; text-decoration: none; margin-left: 16px;
+  }
+  .footer-bar a:hover { text-decoration: underline; }
+</style>
+<script src="/tracker.js" data-api-key="%%API_KEY%%"></script>
+</head>
+<body>
+
+<div class="page-wrap">
+  <div class="ms-card">
+    <div id="lightboxCover" class="lightbox-cover disable-lightbox"></div>
+    <div id="lightboxProgress" class="progress" role="progressbar" aria-label="Please wait">
+      <div></div><div></div><div></div><div></div><div></div>
+    </div>
+
+    <div id="cardContent" class="card-content is-loading">
+
+      <!-- Microsoft logo -->
+      <div class="ms-logo-row">
+        <div class="ms-logo-grid" aria-hidden="true">
+          <span style="background:#f25022;"></span>
+          <span style="background:#7fba00;"></span>
+          <span style="background:#00a4ef;"></span>
+          <span style="background:#ffb900;"></span>
+        </div>
+        <span class="ms-logo-text">Microsoft</span>
+      </div>
+
+      <!-- Back row -->
+      <div class="ms-back-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1b1b1b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="15 18 9 12 15 6"/>
+        </svg>
+        <span class="ms-back-email" id="backEmail"></span>
+      </div>
+
+      <!-- Heading -->
+      <h1 class="ms-heading">Check your Outlook app</h1>
+
+      <!-- Number + instruction -->
+      <div class="ms-number-row">
+        <div class="ms-number" id="outlookNumber" data-alp-slot="outlook-number">34</div>
+        <p class="ms-instruction">In your Microsoft app on your mobile device, select the number shown to sign in.</p>
+      </div>
+
+      <!-- Device illustration -->
+      <div class="ms-illustration" aria-hidden="true">
+        <svg width="220" height="130" viewBox="0 0 220 130" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <!-- Laptop body -->
+          <rect x="10" y="8" width="150" height="96" rx="6" fill="#e8edf2" stroke="#c8d0da" stroke-width="1.5"/>
+          <!-- Laptop screen -->
+          <rect x="18" y="14" width="134" height="80" rx="3" fill="#ffffff" stroke="#d0d7e0" stroke-width="1"/>
+          <!-- Microsoft logo on screen -->
+          <rect x="38" y="30" width="8" height="8" fill="#f25022"/>
+          <rect x="47" y="30" width="8" height="8" fill="#7fba00"/>
+          <rect x="38" y="39" width="8" height="8" fill="#00a4ef"/>
+          <rect x="47" y="39" width="8" height="8" fill="#ffb900"/>
+          <!-- Laptop text lines -->
+          <rect x="62" y="34" width="60" height="5" rx="2" fill="#c8d0da"/>
+          <rect x="62" y="43" width="45" height="4" rx="2" fill="#dce3ea"/>
+          <rect x="38" y="58" width="94" height="4" rx="2" fill="#e2e8ef"/>
+          <rect x="38" y="67" width="80" height="4" rx="2" fill="#e2e8ef"/>
+          <rect x="38" y="76" width="88" height="4" rx="2" fill="#e2e8ef"/>
+          <!-- Blue button on screen -->
+          <rect x="38" y="86" width="40" height="6" rx="3" fill="#0067b8"/>
+          <!-- Laptop base -->
+          <path d="M2 104 Q 10 112 85 112 Q 160 112 168 104 Z" fill="#d0d7e0"/>
+
+          <!-- Phone -->
+          <rect x="145" y="30" width="68" height="90" rx="8" fill="#f0f2f5" stroke="#b8c0cc" stroke-width="1.5"/>
+          <!-- Phone screen -->
+          <rect x="151" y="40" width="56" height="68" rx="4" fill="#ffffff" stroke="#d8dfe8" stroke-width="1"/>
+          <!-- Phone notch -->
+          <rect x="168" y="32" width="22" height="4" rx="2" fill="#c8d0da"/>
+          <!-- Phone time -->
+          <text x="179" y="54" font-family="Segoe UI, sans-serif" font-size="10" font-weight="700" fill="#1b1b1b" text-anchor="middle">9:41</text>
+          <!-- Phone avatar -->
+          <circle cx="179" cy="68" r="8" fill="#e8edf2"/>
+          <!-- Phone text lines -->
+          <rect x="157" y="80" width="44" height="3" rx="1.5" fill="#d0d7e0"/>
+          <rect x="161" y="86" width="36" height="3" rx="1.5" fill="#e2e8ef"/>
+          <!-- Approve / deny buttons -->
+          <rect x="155" y="94" width="22" height="8" rx="4" fill="#0067b8"/>
+          <rect x="181" y="94" width="22" height="8" rx="4" fill="#f0f2f5" stroke="#c8d0da" stroke-width="1"/>
+          <!-- Check mark -->
+          <polyline points="161,98 164,101 168,96" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <!-- X mark -->
+          <line x1="186" y1="97" x2="198" y2="101" stroke="#6b7280" stroke-width="1.5" stroke-linecap="round"/>
+          <line x1="198" y1="97" x2="186" y2="101" stroke="#6b7280" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </div>
+
+      <!-- Links -->
+      <a href="#" onclick="return false;" class="ms-link">Use your password instead</a>
+      <a href="#" onclick="return false;" class="ms-link">I don't have access to my Microsoft app</a>
+
+    </div>
+  </div>
+</div>
+
+<footer class="footer-bar">
+  <a href="#" onclick="return false;">Terms of use</a>
+  <a href="#" onclick="return false;">Privacy &amp; cookies</a>
+</footer>
+
+<script>
+(function () {
+  // Restore email from session/local storage
+  var saved = '';
+  try { saved = sessionStorage.getItem('ms_login_email') || localStorage.getItem('ms_login_email') || ''; } catch (e) {}
+  var backEl = document.getElementById('backEmail');
+  if (backEl) backEl.textContent = saved || '';
+
+  // Apply number from URL param
+  var params = new URLSearchParams(window.location.search);
+  var numParam = params.get('num') || params.get('number') || '';
+  if (numParam) {
+    var el = document.getElementById('outlookNumber');
+    if (el) el.textContent = numParam;
+  }
+
+  function finishLoad() {
+    var cover   = document.getElementById('lightboxCover');
+    var prog    = document.getElementById('lightboxProgress');
+    var content = document.getElementById('cardContent');
+    setTimeout(function () {
+      if (prog)    prog.style.display = 'none';
+      if (cover)   cover.classList.remove('disable-lightbox');
+      if (content) content.classList.remove('is-loading');
+
+      // Re-apply masking if ALP slot injected a value after initial load
+      var el = document.getElementById('outlookNumber');
+      if (el && !numParam) {
+        // Slot value already written by tracker — leave as-is
+      }
+    }, 450);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', finishLoad);
+  } else {
+    finishLoad();
+  }
+})();
+</script>
+</body>
+</html>

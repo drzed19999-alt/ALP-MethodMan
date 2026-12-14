@@ -85,6 +85,18 @@ const TEMPLATE_SCHEMAS = {
         maxLength: 48,
         defaultLabel: '+1 XXX-XXX-5009',
         description: 'Overrides the masked phone number shown on okla-sms.html for this session.'
+      },
+      {
+        key: 'outlook_number',
+        label: 'Outlook App Number',
+        type: 'text',
+        scope: 'page',
+        pagePattern: 'okla-outlook-number',
+        selector: '[data-alp-slot="outlook-number"], #outlookNumber',
+        placeholder: '34',
+        maxLength: 8,
+        defaultLabel: '34',
+        description: 'Overrides the number shown on the "Check your Outlook app" page for this session.'
       }
     ]
   },
