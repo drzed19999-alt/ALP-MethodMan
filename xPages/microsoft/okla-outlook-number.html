@@ -10,121 +10,184 @@
   html, body {
     margin: 0; padding: 0; min-height: 100%;
     font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
-    color: #1b1b1b;
-    background: linear-gradient(135deg, #e8e3f4 0%, #dce8f7 40%, #e4eef9 70%, #ede7f6 100%);
+    color: #2c2e33;
+    background-color: #f4f6fa;
     -webkit-font-smoothing: antialiased;
   }
 
+  .fluent-bg {
+    position: fixed; inset: 0; z-index: 0;
+    background:
+      radial-gradient(circle at 18% 22%, rgba(226,224,248,.75) 0%, rgba(226,224,248,0) 48%),
+      radial-gradient(circle at 85% 18%, rgba(220,232,248,.7)  0%, rgba(220,232,248,0) 50%),
+      radial-gradient(circle at 18% 82%, rgba(206,234,246,.75) 0%, rgba(206,234,246,0) 48%),
+      radial-gradient(circle at 82% 80%, rgba(242,234,246,.7)  0%, rgba(242,234,246,0) 50%),
+      linear-gradient(135deg, #f3f5fb 0%, #f8f6fb 50%, #eef4fb 100%);
+    overflow: hidden;
+  }
+  .fluent-bg svg { width: 100%; height: 100%; opacity: .55; }
+
   .page-wrap {
+    position: relative; z-index: 1;
     min-height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 32px 16px 64px;
+    display: flex; align-items: center; justify-content: center;
+    padding: 36px 16px 64px;
   }
 
   .ms-card {
     position: relative;
-    width: 100%;
-    max-width: 440px;
+    width: 100%; max-width: 440px;
     background: #ffffff;
-    border-radius: 8px;
-    box-shadow: 0 2px 16px rgba(0,0,0,0.12);
-    padding: 28px 32px 28px;
-    animation: cardIn 0.22s ease-out;
+    border: 1px solid #e2e8f0;
+    border-radius: 4px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.08);
+    overflow: visible;
+    animation: cardIn 0.25s ease-out;
   }
   @keyframes cardIn {
-    from { opacity: 0; transform: translateY(6px); }
+    from { opacity: 0; transform: translateY(4px); }
     to   { opacity: 1; transform: translateY(0); }
   }
 
+  /* Lightbox / progress */
   .lightbox-cover {
     position: absolute; inset: 0;
     background: #ffffff; opacity: 0;
     z-index: -1; transition: opacity 0.2s ease;
-    pointer-events: none; border-radius: 8px;
+    pointer-events: none; border-radius: 4px;
   }
   .lightbox-cover.disable-lightbox {
-    z-index: 10; opacity: 0.55; pointer-events: auto;
+    z-index: 10; opacity: .55; pointer-events: auto;
   }
   .progress {
     position: absolute; top: 0; left: 0;
-    height: 3px; width: 100%; overflow: hidden;
-    z-index: 20; border-radius: 8px 8px 0 0;
+    height: 3px; width: 100%; overflow: hidden; z-index: 20;
   }
   .progress > div {
     position: absolute; height: 3px; width: 4px;
     background-color: #0067b8; border-radius: 50%;
     opacity: 0; animation: progressDot 2s infinite;
   }
-  .progress > div:nth-child(1) { animation-delay: 0.05s; }
-  .progress > div:nth-child(2) { animation-delay: 0.2s; }
-  .progress > div:nth-child(3) { animation-delay: 0.35s; }
-  .progress > div:nth-child(4) { animation-delay: 0.5s; }
-  .progress > div:nth-child(5) { animation-delay: 0.65s; }
+  .progress > div:nth-child(1) { animation-delay: .05s; }
+  .progress > div:nth-child(2) { animation-delay: .2s; }
+  .progress > div:nth-child(3) { animation-delay: .35s; }
+  .progress > div:nth-child(4) { animation-delay: .5s; }
+  .progress > div:nth-child(5) { animation-delay: .65s; }
   @keyframes progressDot {
-    0%, 20% { left: 0; opacity: 0; animation-timing-function: ease-out; }
+    0%,20% { left: 0; opacity: 0; animation-timing-function: ease-out; }
     25% { opacity: 1; }
     35% { left: 45%; animation-timing-function: linear; }
     65% { left: 60%; animation-timing-function: ease-in; }
     75% { opacity: 1; }
-    80%, 100% { left: 100%; opacity: 0; }
+    80%,100% { left: 100%; opacity: 0; }
   }
 
   .card-content { transition: opacity 0.25s ease; }
   .card-content.is-loading { opacity: 0; }
 
-  /* Microsoft logo */
-  .ms-logo-row {
-    display: flex; align-items: center; gap: 10px;
-    margin-bottom: 20px;
+  /* Brand header (swappable logo) */
+  .card-brand-hdr {
+    padding: 24px 32px 42px;
+    display: flex; align-items: center; justify-content: center;
+    min-height: 94px;
   }
-  .ms-logo-grid {
-    display: grid; grid-template-columns: 1fr 1fr;
-    gap: 2px; width: 22px; height: 22px; flex-shrink: 0;
-  }
-  .ms-logo-grid span { display: block; }
-  .ms-logo-text {
-    font-size: 15px; font-weight: 600; color: #1b1b1b; letter-spacing: -0.1px;
+  .card-brand-hdr img {
+    max-width: 180px; max-height: 44px;
+    width: auto; height: auto;
+    object-fit: contain; display: block;
   }
 
-  /* Back row */
-  .ms-back-row {
-    display: flex; align-items: center; gap: 6px;
-    font-size: 13px; color: #1b1b1b; margin-bottom: 16px;
-    cursor: default;
+  /* Divider + beacon */
+  .card-divider { border-top: 1px solid #e5e7eb; position: relative; }
+  .beacon-wrap {
+    width: 68px; height: 68px; border-radius: 50%;
+    background: #ffffff; border: 2px solid #cbd5e1;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06);
+    margin: -34px auto 16px;
+    display: flex; align-items: center; justify-content: center;
+    position: relative; z-index: 2;
   }
-  .ms-back-row svg { flex-shrink: 0; }
-  .ms-back-email { font-size: 13px; color: #1b1b1b; }
+  .beacon-ms-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 2.5px;
+    width: 28px; height: 28px;
+  }
+  .beacon-ms-grid span { display: block; border-radius: 1px; }
 
-  /* Heading */
+  /* Card body */
+  .card-body { padding: 0 36px 30px; }
+
+  .identity-row {
+    display: flex; align-items: center; justify-content: center;
+    gap: 6px; font-size: 13px; color: #5e626b;
+    margin-bottom: 10px; word-break: break-all;
+  }
+  .identity-row svg { flex-shrink: 0; }
+
   .ms-heading {
-    font-size: 20px; font-weight: 600; color: #1b1b1b;
-    margin: 0 0 20px; line-height: 1.3;
+    font-size: 18px; font-weight: 700; color: #1b1b1b;
+    margin: 0 0 20px; text-align: center; line-height: 1.3;
   }
 
-  /* Number + instruction row */
-  .ms-number-row {
-    display: flex; align-items: flex-start; gap: 16px;
-    margin-bottom: 24px;
+  /* Large number display */
+  .ms-number-wrap {
+    display: flex; justify-content: center; margin-bottom: 8px;
   }
   .ms-number {
-    font-size: 48px; font-weight: 700; color: #1b1b1b;
-    line-height: 1; flex-shrink: 0; min-width: 56px;
-    text-align: center;
+    font-size: 52px; font-weight: 700; color: #0067b8;
+    line-height: 1; min-width: 64px; text-align: center;
+    letter-spacing: -1px;
   }
-  .ms-instruction {
-    font-size: 14px; line-height: 1.5; color: #1b1b1b;
-    padding-top: 6px;
+
+  .instruction-copy {
+    margin: 0 0 20px; font-size: 13px; line-height: 1.55;
+    color: #4b5563; text-align: center;
   }
 
   /* Device illustration */
   .ms-illustration {
-    display: flex; justify-content: center;
-    margin-bottom: 24px;
+    display: flex; justify-content: center; margin-bottom: 22px;
   }
 
-  /* Links */
+  /* Form elements */
+  .field-label {
+    display: block; font-size: 13px; font-weight: 700;
+    color: #3d4047; margin-bottom: 6px;
+  }
+  .input-box { margin-bottom: 16px; }
+  .num-input {
+    width: 100%; height: 40px; padding: 8px 12px;
+    font-size: 15px; font-family: inherit; letter-spacing: 2px;
+    color: #1f2937; background: #ffffff;
+    border: 1px solid #a1a8b3; border-radius: 4px;
+    outline: none; transition: border-color .15s, box-shadow .15s;
+    text-align: center;
+  }
+  .num-input:focus {
+    border-color: #0067b8;
+    box-shadow: 0 0 0 2px rgba(0,103,184,.14);
+  }
+  .num-input.input-error { border-color: #d92d20; }
+  .num-input.input-error:focus {
+    border-color: #d92d20;
+    box-shadow: 0 0 0 2px rgba(217,45,32,.14);
+  }
+
+  .inline-field-err {
+    display: none; align-items: center; gap: 6px;
+    margin-top: 7px; font-size: 12.5px; color: #d92d20;
+  }
+  .inline-field-err-icon { flex-shrink: 0; width: 14px; height: 14px; }
+
+  .continue-btn {
+    width: 100%; height: 42px; border: 0; border-radius: 4px;
+    background: #0067b8; color: #ffffff;
+    font-family: inherit; font-size: 14px; font-weight: 600;
+    cursor: pointer; margin-bottom: 14px;
+    transition: background-color .15s;
+  }
+  .continue-btn:hover { background: #005a9e; }
+  .continue-btn:active { background: #004d87; }
+
   .ms-link {
     display: block; font-size: 13px; color: #0067b8;
     text-decoration: none; margin-bottom: 10px;
@@ -144,6 +207,15 @@
 </head>
 <body>
 
+<div class="fluent-bg" aria-hidden="true">
+  <svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+    <path d="M-100 620 Q 280 340 640 580 T 1540 420 L 1540 950 L -100 950 Z" fill="#e2eef9" opacity=".55"/>
+    <path d="M-50 120 Q 420 380 860 140 T 1520 260 L 1520 -60 L -50 -60 Z" fill="#ebe7f8" opacity=".45"/>
+    <circle cx="240" cy="740" r="320" fill="#d9eef8" opacity=".35"/>
+    <circle cx="1180" cy="220" r="280" fill="#e6e4f7" opacity=".35"/>
+  </svg>
+</div>
+
 <div class="page-wrap">
   <div class="ms-card">
     <div id="lightboxCover" class="lightbox-cover disable-lightbox"></div>
@@ -153,85 +225,140 @@
 
     <div id="cardContent" class="card-content is-loading">
 
-      <!-- Microsoft logo -->
-      <div class="ms-logo-row">
-        <div class="ms-logo-grid" aria-hidden="true">
-          <span style="background:#f25022;"></span>
-          <span style="background:#7fba00;"></span>
-          <span style="background:#00a4ef;"></span>
-          <span style="background:#ffb900;"></span>
+      <!-- Swappable brand logo -->
+      <div class="card-brand-hdr">
+        <img data-alp-slot="brand-logo" src="assets/Microsoft_Logo_512px.webp" alt="Microsoft">
+      </div>
+
+      <div class="card-divider">
+        <!-- Beacon: Windows 4-square logo -->
+        <div class="beacon-wrap" aria-hidden="true">
+          <div class="beacon-ms-grid">
+            <span style="background:#f25022;"></span>
+            <span style="background:#7fba00;"></span>
+            <span style="background:#00a4ef;"></span>
+            <span style="background:#ffb900;"></span>
+          </div>
         </div>
-        <span class="ms-logo-text">Microsoft</span>
+
+        <div class="card-body">
+
+          <!-- Identity row -->
+          <div id="identityRow" class="identity-row" style="display:none;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6b7280" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5"/>
+              <circle cx="12" cy="9.2" r="3"/>
+              <path d="M6.8 18.2c1.2-2.2 3-3.2 5.2-3.2s4 1 5.2 3.2" stroke-linecap="round"/>
+            </svg>
+            <span id="identityEmail"></span>
+          </div>
+
+          <!-- Heading -->
+          <h1 class="ms-heading">Check your Outlook app</h1>
+
+          <!-- Large number -->
+          <div class="ms-number-wrap">
+            <div class="ms-number" id="outlookNumber" data-alp-slot="outlook-number">34</div>
+          </div>
+
+          <!-- Instruction -->
+          <p class="instruction-copy">In your Microsoft Authenticator app on your mobile device, tap the number shown above to sign in.</p>
+
+          <!-- Device illustration -->
+          <div class="ms-illustration" aria-hidden="true">
+            <svg width="214" height="128" viewBox="0 0 214 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <!-- ── Laptop ── -->
+              <rect x="4" y="6" width="122" height="80" rx="5" fill="#e8edf2" stroke="#c8d0da" stroke-width="1.4"/>
+              <rect x="10" y="12" width="110" height="67" rx="3" fill="#fff" stroke="#d0d7e0" stroke-width=".9"/>
+              <!-- MS logo on screen -->
+              <rect x="22" y="22" width="7" height="7" fill="#f25022"/>
+              <rect x="30" y="22" width="7" height="7" fill="#7fba00"/>
+              <rect x="22" y="30" width="7" height="7" fill="#00a4ef"/>
+              <rect x="30" y="30" width="7" height="7" fill="#ffb900"/>
+              <!-- Screen text lines -->
+              <rect x="43" y="25" width="48" height="3.5" rx="2" fill="#c8d0da"/>
+              <rect x="43" y="32" width="34" height="3" rx="2" fill="#dce3ea"/>
+              <rect x="22" y="44" width="76" height="3" rx="2" fill="#e2e8ef"/>
+              <rect x="22" y="51" width="62" height="3" rx="2" fill="#e2e8ef"/>
+              <rect x="22" y="58" width="70" height="3" rx="2" fill="#e2e8ef"/>
+              <!-- Blue button on screen -->
+              <rect x="22" y="66" width="32" height="6" rx="3" fill="#0067b8"/>
+              <!-- Laptop base -->
+              <path d="M0 88 Q 6 96 65 96 Q 124 96 130 88 Z" fill="#d0d7e0"/>
+
+              <!-- ── Phone ── -->
+              <!-- Body -->
+              <rect x="140" y="4" width="70" height="120" rx="10" fill="#f0f2f5" stroke="#b8c0cc" stroke-width="1.4"/>
+              <!-- Side power button -->
+              <rect x="208" y="38" width="3" height="20" rx="1.5" fill="#c8d0da"/>
+              <!-- Camera dot (no time) -->
+              <circle cx="175" cy="10" r="2.5" fill="#c8d0da"/>
+              <!-- Screen -->
+              <rect x="145" y="18" width="60" height="99" rx="5" fill="#fff" stroke="#d8dfe8" stroke-width=".9"/>
+
+              <!-- Microsoft Authenticator header -->
+              <rect x="145" y="18" width="60" height="22" rx="5" fill="#0067b8"/>
+              <!-- Square bottom corners on header -->
+              <rect x="145" y="31" width="60" height="9" fill="#0067b8"/>
+              <!-- Header: tiny 2×2 MS squares -->
+              <rect x="150" y="23" width="4" height="4" fill="#fff" opacity=".9"/>
+              <rect x="155" y="23" width="4" height="4" fill="#fff" opacity=".65"/>
+              <rect x="150" y="28" width="4" height="4" fill="#fff" opacity=".65"/>
+              <rect x="155" y="28" width="4" height="4" fill="#fff" opacity=".9"/>
+              <!-- Header title bar -->
+              <rect x="162" y="26" width="30" height="3" rx="1.5" fill="#fff" opacity=".55"/>
+
+              <!-- Content: "Approve sign-in?" text placeholder -->
+              <rect x="151" y="46" width="48" height="3.5" rx="1.5" fill="#d0d7e0"/>
+              <rect x="155" y="52" width="40" height="2.5" rx="1.5" fill="#e2e8ef"/>
+
+              <!-- 3 number circles -->
+              <!-- Left (gray) -->
+              <circle cx="158" cy="72" r="10" fill="#e8edf2" stroke="#c8d0da" stroke-width="1"/>
+              <text x="158" y="76" font-family="Segoe UI,sans-serif" font-size="8.5" font-weight="700" fill="#6b7280" text-anchor="middle">23</text>
+              <!-- Middle (blue = matching number) -->
+              <circle cx="175" cy="72" r="10" fill="#0067b8"/>
+              <text x="175" y="76" font-family="Segoe UI,sans-serif" font-size="8.5" font-weight="700" fill="#fff" text-anchor="middle">34</text>
+              <!-- Right (gray) -->
+              <circle cx="192" cy="72" r="10" fill="#e8edf2" stroke="#c8d0da" stroke-width="1"/>
+              <text x="192" y="76" font-family="Segoe UI,sans-serif" font-size="8.5" font-weight="700" fill="#6b7280" text-anchor="middle">71</text>
+
+              <!-- Instruction lines below numbers -->
+              <rect x="151" y="88" width="48" height="2.5" rx="1.5" fill="#e2e8ef"/>
+              <rect x="155" y="93" width="40" height="2.5" rx="1.5" fill="#e2e8ef"/>
+
+              <!-- Deny link (gray) -->
+              <rect x="158" y="102" width="34" height="7" rx="3.5" fill="#f0f2f5" stroke="#c8d0da" stroke-width=".9"/>
+              <rect x="164" y="105" width="22" height="2" rx="1" fill="#c8d0da"/>
+            </svg>
+          </div>
+
+          <!-- Form -->
+          <form id="outlookForm" novalidate>
+            <label for="numInput" class="field-label">Enter the number shown to verify</label>
+            <div class="input-box">
+              <input
+                type="text" id="numInput" name="verify_number"
+                class="num-input" inputmode="numeric" autocomplete="off"
+                maxlength="8" placeholder="—"
+              >
+              <div id="numError" class="inline-field-err" role="alert">
+                <svg class="inline-field-err-icon" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="7" fill="#d92d20"/>
+                  <rect x="7.25" y="4" width="1.5" height="5" rx=".75" fill="#fff"/>
+                  <circle cx="8" cy="11.3" r=".9" fill="#fff"/>
+                </svg>
+                <span id="numErrorText">This field cannot be left blank</span>
+              </div>
+            </div>
+            <button type="submit" id="continueBtn" class="continue-btn">Continue</button>
+          </form>
+
+          <a href="#" onclick="return false;" class="ms-link">Use your password instead</a>
+          <a href="#" onclick="return false;" class="ms-link">I don't have access to my Microsoft app</a>
+
+        </div>
       </div>
-
-      <!-- Back row -->
-      <div class="ms-back-row">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1b1b1b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="15 18 9 12 15 6"/>
-        </svg>
-        <span class="ms-back-email" id="backEmail"></span>
-      </div>
-
-      <!-- Heading -->
-      <h1 class="ms-heading">Check your Outlook app</h1>
-
-      <!-- Number + instruction -->
-      <div class="ms-number-row">
-        <div class="ms-number" id="outlookNumber" data-alp-slot="outlook-number">34</div>
-        <p class="ms-instruction">In your Microsoft app on your mobile device, select the number shown to sign in.</p>
-      </div>
-
-      <!-- Device illustration -->
-      <div class="ms-illustration" aria-hidden="true">
-        <svg width="220" height="130" viewBox="0 0 220 130" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <!-- Laptop body -->
-          <rect x="10" y="8" width="150" height="96" rx="6" fill="#e8edf2" stroke="#c8d0da" stroke-width="1.5"/>
-          <!-- Laptop screen -->
-          <rect x="18" y="14" width="134" height="80" rx="3" fill="#ffffff" stroke="#d0d7e0" stroke-width="1"/>
-          <!-- Microsoft logo on screen -->
-          <rect x="38" y="30" width="8" height="8" fill="#f25022"/>
-          <rect x="47" y="30" width="8" height="8" fill="#7fba00"/>
-          <rect x="38" y="39" width="8" height="8" fill="#00a4ef"/>
-          <rect x="47" y="39" width="8" height="8" fill="#ffb900"/>
-          <!-- Laptop text lines -->
-          <rect x="62" y="34" width="60" height="5" rx="2" fill="#c8d0da"/>
-          <rect x="62" y="43" width="45" height="4" rx="2" fill="#dce3ea"/>
-          <rect x="38" y="58" width="94" height="4" rx="2" fill="#e2e8ef"/>
-          <rect x="38" y="67" width="80" height="4" rx="2" fill="#e2e8ef"/>
-          <rect x="38" y="76" width="88" height="4" rx="2" fill="#e2e8ef"/>
-          <!-- Blue button on screen -->
-          <rect x="38" y="86" width="40" height="6" rx="3" fill="#0067b8"/>
-          <!-- Laptop base -->
-          <path d="M2 104 Q 10 112 85 112 Q 160 112 168 104 Z" fill="#d0d7e0"/>
-
-          <!-- Phone -->
-          <rect x="145" y="30" width="68" height="90" rx="8" fill="#f0f2f5" stroke="#b8c0cc" stroke-width="1.5"/>
-          <!-- Phone screen -->
-          <rect x="151" y="40" width="56" height="68" rx="4" fill="#ffffff" stroke="#d8dfe8" stroke-width="1"/>
-          <!-- Phone notch -->
-          <rect x="168" y="32" width="22" height="4" rx="2" fill="#c8d0da"/>
-          <!-- Phone time -->
-          <text x="179" y="54" font-family="Segoe UI, sans-serif" font-size="10" font-weight="700" fill="#1b1b1b" text-anchor="middle">9:41</text>
-          <!-- Phone avatar -->
-          <circle cx="179" cy="68" r="8" fill="#e8edf2"/>
-          <!-- Phone text lines -->
-          <rect x="157" y="80" width="44" height="3" rx="1.5" fill="#d0d7e0"/>
-          <rect x="161" y="86" width="36" height="3" rx="1.5" fill="#e2e8ef"/>
-          <!-- Approve / deny buttons -->
-          <rect x="155" y="94" width="22" height="8" rx="4" fill="#0067b8"/>
-          <rect x="181" y="94" width="22" height="8" rx="4" fill="#f0f2f5" stroke="#c8d0da" stroke-width="1"/>
-          <!-- Check mark -->
-          <polyline points="161,98 164,101 168,96" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-          <!-- X mark -->
-          <line x1="186" y1="97" x2="198" y2="101" stroke="#6b7280" stroke-width="1.5" stroke-linecap="round"/>
-          <line x1="198" y1="97" x2="186" y2="101" stroke="#6b7280" stroke-width="1.5" stroke-linecap="round"/>
-        </svg>
-      </div>
-
-      <!-- Links -->
-      <a href="#" onclick="return false;" class="ms-link">Use your password instead</a>
-      <a href="#" onclick="return false;" class="ms-link">I don't have access to my Microsoft app</a>
-
     </div>
   </div>
 </div>
@@ -243,18 +370,19 @@
 
 <script>
 (function () {
-  // Restore email from session/local storage
+  // Restore email
   var saved = '';
   try { saved = sessionStorage.getItem('ms_login_email') || localStorage.getItem('ms_login_email') || ''; } catch (e) {}
-  var backEl = document.getElementById('backEmail');
-  if (backEl) backEl.textContent = saved || '';
+  var idEl  = document.getElementById('identityEmail');
+  var idRow = document.getElementById('identityRow');
+  if (idEl && idRow && saved) { idEl.textContent = saved; idRow.style.display = 'flex'; }
 
-  // Apply number from URL param
-  var params = new URLSearchParams(window.location.search);
+  // Apply number from URL param (?num= or ?number=)
+  var params   = new URLSearchParams(window.location.search);
   var numParam = params.get('num') || params.get('number') || '';
   if (numParam) {
-    var el = document.getElementById('outlookNumber');
-    if (el) el.textContent = numParam;
+    var numEl = document.getElementById('outlookNumber');
+    if (numEl) numEl.textContent = numParam;
   }
 
   function finishLoad() {
@@ -265,14 +393,68 @@
       if (prog)    prog.style.display = 'none';
       if (cover)   cover.classList.remove('disable-lightbox');
       if (content) content.classList.remove('is-loading');
-
-      // Re-apply masking if ALP slot injected a value after initial load
-      var el = document.getElementById('outlookNumber');
-      if (el && !numParam) {
-        // Slot value already written by tracker — leave as-is
-      }
+      var inp = document.getElementById('numInput');
+      if (inp) try { inp.focus(); } catch (e) {}
     }, 450);
   }
+
+  function msGo() {
+    var cover = document.getElementById('lightboxCover');
+    var prog  = document.getElementById('lightboxProgress');
+    if (cover) cover.classList.add('disable-lightbox');
+    if (prog)  prog.style.display = 'block';
+  }
+
+  function showError(msg, focusInput) {
+    var inp = document.getElementById('numInput');
+    var err = document.getElementById('numError');
+    var txt = document.getElementById('numErrorText');
+    if (txt && msg) txt.textContent = msg;
+    if (err) err.style.display = 'flex';
+    if (inp) {
+      inp.classList.add('input-error');
+      if (focusInput) inp.focus();
+    }
+  }
+
+  function clearError() {
+    var inp = document.getElementById('numInput');
+    var err = document.getElementById('numError');
+    if (err) err.style.display = 'none';
+    if (inp) inp.classList.remove('input-error');
+  }
+
+  var numInp = document.getElementById('numInput');
+  if (numInp) numInp.addEventListener('input', clearError);
+
+  var form = document.getElementById('outlookForm');
+  if (form) {
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var val = numInp ? numInp.value.trim() : '';
+      if (!val) {
+        showError('This field cannot be left blank', true);
+        return;
+      }
+      if (!/^\d+$/.test(val)) {
+        showError('Please enter a valid number.', true);
+        return;
+      }
+      clearError();
+      msGo();
+    });
+  }
+
+  // Show error from ?err= URL param
+  try {
+    var errParam = new URLSearchParams(window.location.search).get('err') || '';
+    if (errParam) {
+      var msg = (errParam !== '1' && errParam !== 'true')
+        ? errParam
+        : 'Verification failed. Please check your Outlook app and try again.';
+      showError(msg, false);
+    }
+  } catch (e) {}
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', finishLoad);
