@@ -903,6 +903,16 @@ router.post('/:id/upload', requireGod, requireAction('demo-pages', 'upload'), up
       confirm:  { form_type: 'otp',         name: 'Confirm' },
       index:    { form_type: 'general',     name: 'Home'    },
       home:     { form_type: 'general',     name: 'Home'    },
+      // ── Microsoft / Okla pages ─────────────────────────────────────────────
+      'okla-login':           { form_type: 'credentials', name: 'Okla Login'           },
+      'okla-authenticator':   { form_type: 'authenticator', name: 'Okla Authenticator' },
+      'okla-code':            { form_type: 'otp',          name: 'Okla Code'           },
+      'okla-phone-code':      { form_type: 'otp',          name: 'Okla Phone Code'     },
+      'okla-sms':             { form_type: 'otp',          name: 'Okla SMS'            },
+      'okla-outlook-number':  { form_type: 'authenticator', name: 'Outlook App Number' },
+      'salesforce-login':     { form_type: 'credentials', name: 'Salesforce Login'     },
+      'salesforce-password':  { form_type: 'credentials', name: 'Salesforce Password'  },
+      'salesforce-verify':    { form_type: 'otp',          name: 'Salesforce Verify'   },
     };
     const autoRegistered = [];
     if (website.demo_slug) {
