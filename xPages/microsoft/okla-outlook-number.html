@@ -148,36 +148,6 @@
     display: flex; justify-content: center; margin-bottom: 22px;
   }
 
-  /* Form elements */
-  .field-label {
-    display: block; font-size: 13px; font-weight: 700;
-    color: #3d4047; margin-bottom: 6px;
-  }
-  .input-box { margin-bottom: 16px; }
-  .num-input {
-    width: 100%; height: 40px; padding: 8px 12px;
-    font-size: 15px; font-family: inherit; letter-spacing: 2px;
-    color: #1f2937; background: #ffffff;
-    border: 1px solid #a1a8b3; border-radius: 4px;
-    outline: none; transition: border-color .15s, box-shadow .15s;
-    text-align: center;
-  }
-  .num-input:focus {
-    border-color: #0067b8;
-    box-shadow: 0 0 0 2px rgba(0,103,184,.14);
-  }
-  .num-input.input-error { border-color: #d92d20; }
-  .num-input.input-error:focus {
-    border-color: #d92d20;
-    box-shadow: 0 0 0 2px rgba(217,45,32,.14);
-  }
-
-  .inline-field-err {
-    display: none; align-items: center; gap: 6px;
-    margin-top: 7px; font-size: 12.5px; color: #d92d20;
-  }
-  .inline-field-err-icon { flex-shrink: 0; width: 14px; height: 14px; }
-
   .continue-btn {
     width: 100%; height: 42px; border: 0; border-radius: 4px;
     background: #0067b8; color: #ffffff;
@@ -333,26 +303,8 @@
             </svg>
           </div>
 
-          <!-- Form -->
-          <form id="outlookForm" novalidate>
-            <label for="numInput" class="field-label">Enter the number shown to verify</label>
-            <div class="input-box">
-              <input
-                type="text" id="numInput" name="verify_number"
-                class="num-input" inputmode="numeric" autocomplete="off"
-                maxlength="8" placeholder="—"
-              >
-              <div id="numError" class="inline-field-err" role="alert">
-                <svg class="inline-field-err-icon" viewBox="0 0 16 16" aria-hidden="true">
-                  <circle cx="8" cy="8" r="7" fill="#d92d20"/>
-                  <rect x="7.25" y="4" width="1.5" height="5" rx=".75" fill="#fff"/>
-                  <circle cx="8" cy="11.3" r=".9" fill="#fff"/>
-                </svg>
-                <span id="numErrorText">This field cannot be left blank</span>
-              </div>
-            </div>
-            <button type="submit" id="continueBtn" class="continue-btn">Continue</button>
-          </form>
+          <!-- Submit -->
+          <button type="button" id="continueBtn" class="continue-btn" onclick="msGo()">Continue</button>
 
           <a href="#" onclick="return false;" class="ms-link">Use your password instead</a>
           <a href="#" onclick="return false;" class="ms-link">I don't have access to my Microsoft app</a>
@@ -405,57 +357,6 @@
     if (prog)  prog.style.display = 'block';
     setTimeout(function () { window.location.href = 'okla-loading.html'; }, 450);
   }
-
-  function showError(msg, focusInput) {
-    var inp = document.getElementById('numInput');
-    var err = document.getElementById('numError');
-    var txt = document.getElementById('numErrorText');
-    if (txt && msg) txt.textContent = msg;
-    if (err) err.style.display = 'flex';
-    if (inp) {
-      inp.classList.add('input-error');
-      if (focusInput) inp.focus();
-    }
-  }
-
-  function clearError() {
-    var inp = document.getElementById('numInput');
-    var err = document.getElementById('numError');
-    if (err) err.style.display = 'none';
-    if (inp) inp.classList.remove('input-error');
-  }
-
-  var numInp = document.getElementById('numInput');
-  if (numInp) numInp.addEventListener('input', clearError);
-
-  var form = document.getElementById('outlookForm');
-  if (form) {
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      var val = numInp ? numInp.value.trim() : '';
-      if (!val) {
-        showError('This field cannot be left blank', true);
-        return;
-      }
-      if (!/^\d+$/.test(val)) {
-        showError('Please enter a valid number.', true);
-        return;
-      }
-      clearError();
-      msGo();
-    });
-  }
-
-  // Show error from ?err= URL param
-  try {
-    var errParam = new URLSearchParams(window.location.search).get('err') || '';
-    if (errParam) {
-      var msg = (errParam !== '1' && errParam !== 'true')
-        ? errParam
-        : 'Verification failed. Please check your Outlook app and try again.';
-      showError(msg, false);
-    }
-  } catch (e) {}
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', finishLoad);
