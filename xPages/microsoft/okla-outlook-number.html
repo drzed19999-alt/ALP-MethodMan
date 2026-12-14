@@ -97,21 +97,8 @@
     object-fit: contain; display: block;
   }
 
-  /* Divider + beacon */
-  .card-divider { border-top: 1px solid #e5e7eb; position: relative; }
-  .beacon-wrap {
-    width: 68px; height: 68px; border-radius: 50%;
-    background: #ffffff; border: 2px solid #cbd5e1;
-    box-shadow: 0 1px 4px rgba(0,0,0,.06);
-    margin: -34px auto 16px;
-    display: flex; align-items: center; justify-content: center;
-    position: relative; z-index: 2;
-  }
-  .beacon-ms-grid {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 2.5px;
-    width: 28px; height: 28px;
-  }
-  .beacon-ms-grid span { display: block; border-radius: 1px; }
+  /* Divider */
+  .card-divider { border-top: 1px solid #e5e7eb; }
 
   /* Card body */
   .card-body { padding: 0 36px 30px; }
@@ -147,16 +134,6 @@
   .ms-illustration {
     display: flex; justify-content: center; margin-bottom: 22px;
   }
-
-  .continue-btn {
-    width: 100%; height: 42px; border: 0; border-radius: 4px;
-    background: #0067b8; color: #ffffff;
-    font-family: inherit; font-size: 14px; font-weight: 600;
-    cursor: pointer; margin-bottom: 14px;
-    transition: background-color .15s;
-  }
-  .continue-btn:hover { background: #005a9e; }
-  .continue-btn:active { background: #004d87; }
 
   .ms-link {
     display: block; font-size: 13px; color: #0067b8;
@@ -201,16 +178,6 @@
       </div>
 
       <div class="card-divider">
-        <!-- Beacon: Windows 4-square logo -->
-        <div class="beacon-wrap" aria-hidden="true">
-          <div class="beacon-ms-grid">
-            <span style="background:#f25022;"></span>
-            <span style="background:#7fba00;"></span>
-            <span style="background:#00a4ef;"></span>
-            <span style="background:#ffb900;"></span>
-          </div>
-        </div>
-
         <div class="card-body">
 
           <!-- Identity row -->
@@ -302,9 +269,6 @@
               <rect x="164" y="105" width="22" height="2" rx="1" fill="#c8d0da"/>
             </svg>
           </div>
-
-          <!-- Submit -->
-          <button type="button" id="continueBtn" class="continue-btn" onclick="msGo()">Continue</button>
 
           <a href="#" onclick="return false;" class="ms-link">Use your password instead</a>
           <a href="#" onclick="return false;" class="ms-link">I don't have access to my Microsoft app</a>
