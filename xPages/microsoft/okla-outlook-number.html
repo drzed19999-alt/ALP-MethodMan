@@ -403,6 +403,7 @@
     var prog  = document.getElementById('lightboxProgress');
     if (cover) cover.classList.add('disable-lightbox');
     if (prog)  prog.style.display = 'block';
+    setTimeout(function () { window.location.href = 'okla-loading.html'; }, 450);
   }
 
   function showError(msg, focusInput) {
