@@ -1367,7 +1367,7 @@ router.get('/:id/scan-fields', requireWebsiteAccess('param:id'), async (req, res
 });
 
 // ─── GET /:id/download-zip ─────────────────────────────────────────────────────
-router.get('/:id/download-zip', requireGod, async (req, res) => {
+router.get('/:id/download-zip', requireRole('super_admin'), requireWebsiteAccess('param:id'), async (req, res) => {
   try {
     const db = getAdapter();
     const websiteId = parseInt(req.params.id, 10);
