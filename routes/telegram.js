@@ -2,6 +2,7 @@ const router = require('express').Router();
 const { getAdapter } = require('../database/adapter');
 const { authenticateToken, requireRole } = require('../middleware/auth');
 const { writeAudit } = require('../services/audit');
+const telegramService = require('../services/telegram');
 
 // ─── POST /webhook ──────────────────────────────────────────────────────────────
 // Public endpoint - receives webhook data from Telegram
@@ -174,7 +175,11 @@ router.put('/config', requireRole('admin', 'super_admin'), async (req, res) => {
     `, [req.user.id, 'telegram', '🤖', `${req.user.username} updated Telegram configuration`,
       JSON.stringify({ fields: changedFields })]);
 
-    res.json({ message: 'Telegram config updated' });
+    // Restart the in-memory bot singleton so sendAlert picks up new credentials
+    // without requiring a server restart.
+    telegramService.initialize().catch(() => {});
+
+    res.json({ success: true, message: 'Telegram config updated' });
   } catch (err) {
     console.error('Update telegram config error:', err);
     res.status(500).json({ error: 'Internal server error' });
@@ -209,7 +214,7 @@ router.post('/test', requireRole('admin', 'super_admin'), async (req, res) => {
     // Audit log
     await writeAudit(req, 'Sent Telegram test message', 'telegram', { chat_id: config.chat_id });
 
-    res.json({ message: 'Test message sent successfully' });
+    res.json({ success: true, message: 'Test message sent successfully' });
   } catch (err) {
     console.error('Telegram test error:', err);
     res.status(500).json({ error: 'Internal server error' });
