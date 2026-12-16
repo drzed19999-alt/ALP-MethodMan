@@ -484,9 +484,9 @@ const SessionTemplates = (() => {
         <div class="session-card-actions">
           <button class="btn btn-outline session-view-btn" data-sid="${s.id}">🔍 Details</button>
           <button class="btn btn-primary session-redirect-btn" data-sid="${s.id}" ${s.is_active ? '' : 'disabled'}>↗ Redirect</button>
-          ${s.is_active 
-            ? `<button class="btn btn-danger session-end-btn" data-sid="${s.id}">⛔ End</button>` 
-            : `<button class="btn btn-danger session-delete-btn" data-sid="${s.id}">🗑️ Delete</button>`
+          ${s.is_active
+            ? `<button class="btn btn-danger session-end-btn" data-sid="${s.id}">⛔ End</button>`
+            : (window.ALPAuth?.isGod?.() ? `<button class="btn btn-danger session-delete-btn" data-sid="${s.id}">🗑️ Delete</button>` : '')
           }
         </div>
       </div>

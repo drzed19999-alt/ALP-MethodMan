@@ -75,7 +75,7 @@ const SessionsPage = (() => {
             <button class="btn btn-sm btn-outline" id="bs-clear-btn">Clear Selection</button>
             <button class="btn btn-sm btn-primary" id="bs-redirect-btn">Redirect Selected</button>
             <button class="btn btn-sm btn-danger" id="bs-end-btn">End Selected</button>
-            <button class="btn btn-sm btn-danger-solid" id="bs-delete-btn">Delete Selected</button>
+            ${window.ALPAuth?.isGod?.() ? `<button class="btn btn-sm btn-danger-solid" id="bs-delete-btn">Delete Selected</button>` : ''}
             <button class="btn btn-sm btn-outline" id="bs-cancel-btn">Cancel</button>
           </div>
         </div>

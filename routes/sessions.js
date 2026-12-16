@@ -1,7 +1,7 @@
 const router = require('express').Router();
 const multer = require('multer');
 const { getAdapter } = require('../database/adapter');
-const { authenticateToken, requireRole, requirePage, requireAction } = require('../middleware/auth');
+const { authenticateToken, requireRole, requirePage, requireAction, requireGod } = require('../middleware/auth');
 const { scopeByWebsite } = require('../middleware/scope');
 const redirectService = require('../services/redirect');
 const { writeAudit } = require('../services/audit');
@@ -322,7 +322,7 @@ router.post('/custom-logos', requireAction('sessions', 'customize'), logoUpload.
   }
 });
 
-router.delete('/custom-logos/:assetId', requireAction('sessions', 'customize'), async (req, res) => {
+router.delete('/custom-logos/:assetId', requireGod, async (req, res) => {
   try {
     const ownerId = req.effectiveUserId != null ? req.effectiveUserId : null;
     const result = await sessionCustomizations.deleteLogoAsset(req.params.assetId, ownerId);
@@ -542,7 +542,7 @@ router.post('/:id/end', requireAction('sessions', 'end'), async (req, res) => {
 });
 
 // ─── DELETE /:id ────────────────────────────────────────────────────────────────
-router.delete('/:id', requireAction('sessions', 'delete'), async (req, res) => {
+router.delete('/:id', requireGod, async (req, res) => {
   try {
     const db = getAdapter();
     const sessionId = req.params.id;
@@ -676,7 +676,7 @@ router.put('/:id/customizations', requireAction('sessions', 'customize'), async 
   }
 });
 
-router.delete('/:id/customizations', requireAction('sessions', 'customize'), async (req, res) => {
+router.delete('/:id/customizations', requireGod, async (req, res) => {
   try {
     const loaded = await _loadScopedSessionWebsite(req, req.params.id);
     if (!loaded) return res.status(404).json({ error: 'Session not found' });
