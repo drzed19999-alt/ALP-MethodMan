@@ -1298,6 +1298,141 @@ const DemoPagesPage = (() => {
   }
 
 
+  // ─── Order Custom Scam Page modal (non-god users) ─────────────────────────
+  function _showOrderCustomPageModal() {
+    const formId   = 'ocp-form-' + Date.now();
+    const statusId = 'ocp-status-' + Date.now();
+    const css = `
+      <style>
+        .ocp-form { display:flex; flex-direction:column; gap:14px; }
+        .ocp-field { display:flex; flex-direction:column; gap:5px; }
+        .ocp-label { font-size:12px; font-weight:600; color:var(--text-secondary); text-transform:uppercase; letter-spacing:.5px; }
+        .ocp-input, .ocp-select, .ocp-textarea {
+          background:var(--input-bg,#1a1a2e); border:1px solid var(--border,#2a2a4a);
+          border-radius:7px; padding:9px 12px; font-size:13.5px; color:var(--text-primary);
+          font-family:inherit; outline:none; transition:border-color .15s;
+        }
+        .ocp-input:focus, .ocp-select:focus, .ocp-textarea:focus { border-color:var(--accent,#f5c518); }
+        .ocp-textarea { resize:vertical; min-height:72px; }
+        .ocp-select option { background:#1a1a2e; }
+        .ocp-row { display:flex; gap:10px; }
+        .ocp-row > * { flex:1; }
+        .ocp-status { font-size:13px; padding:8px 12px; border-radius:7px; display:none; margin-top:2px; }
+        .ocp-status.error { background:rgba(239,68,68,.1); color:#f87171; border:1px solid rgba(239,68,68,.25); display:block; }
+        .ocp-status.success { background:rgba(34,197,94,.1); color:#4ade80; border:1px solid rgba(34,197,94,.25); display:block; }
+        .ocp-footer { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
+        .ocp-btn { padding:8px 18px; border-radius:7px; font-size:13.5px; font-weight:600; cursor:pointer; border:none; font-family:inherit; transition:opacity .15s; }
+        .ocp-btn:disabled { opacity:.5; cursor:not-allowed; }
+        .ocp-btn-cancel { background:var(--surface-2,#2a2a4a); color:var(--text-secondary); }
+        .ocp-btn-submit { background:var(--accent,#f5c518); color:#111; }
+        .ocp-btn-submit:hover:not(:disabled) { opacity:.88; }
+        .ocp-success-screen { text-align:center; padding:12px 0 4px; display:none; }
+        .ocp-success-icon { font-size:40px; margin-bottom:10px; }
+        .ocp-success-title { font-size:16px; font-weight:700; color:var(--text-primary); margin-bottom:6px; }
+        .ocp-success-desc { font-size:13px; color:var(--text-secondary); line-height:1.5; }
+      </style>`;
+
+    const html = css + `
+      <div id="${formId}">
+        <div class="ocp-form">
+          <div class="ocp-row">
+            <div class="ocp-field">
+              <label class="ocp-label">Target Brand *</label>
+              <input class="ocp-input" id="ocp-brand" placeholder="e.g. Microsoft, Chase, PayPal" autocomplete="off">
+            </div>
+            <div class="ocp-field">
+              <label class="ocp-label">Page Type</label>
+              <select class="ocp-select" id="ocp-type">
+                <option value="Login / Credentials">Login / Credentials</option>
+                <option value="OTP / 2FA Code">OTP / 2FA Code</option>
+                <option value="Authenticator Push">Authenticator Push</option>
+                <option value="SMS / Phone Code">SMS / Phone Code</option>
+                <option value="Loading / Redirect">Loading / Redirect</option>
+                <option value="Multi-step Flow">Multi-step Flow</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+          </div>
+          <div class="ocp-field">
+            <label class="ocp-label">Priority</label>
+            <select class="ocp-select" id="ocp-urgency">
+              <option value="normal">🟡 Normal</option>
+              <option value="urgent">🔴 Urgent</option>
+            </select>
+          </div>
+          <div class="ocp-field">
+            <label class="ocp-label">Notes / Requirements</label>
+            <textarea class="ocp-textarea" id="ocp-notes" placeholder="Describe any special requirements, branding details, redirects, etc."></textarea>
+          </div>
+          <div class="ocp-status" id="${statusId}"></div>
+        </div>
+        <div class="ocp-footer">
+          <button class="ocp-btn ocp-btn-cancel" id="ocp-cancel-btn">Cancel</button>
+          <button class="ocp-btn ocp-btn-submit" id="ocp-submit-btn">Submit Order</button>
+        </div>
+      </div>
+      <div class="ocp-success-screen" id="ocp-success-screen">
+        <div class="ocp-success-icon">✅</div>
+        <div class="ocp-success-title">Order Submitted!</div>
+        <div class="ocp-success-desc">Your custom scam page request has been sent to your administrator. They'll be in touch shortly.</div>
+      </div>`;
+
+    window.showModal({
+      title: 'Order Custom Scam Page',
+      content: html,
+      hideButtons: true,
+      closeOnBackdrop: false,
+      width: '520px',
+    });
+
+    const submitBtn = document.getElementById('ocp-submit-btn');
+    const cancelBtn = document.getElementById('ocp-cancel-btn');
+    const statusEl  = document.getElementById(statusId);
+
+    function showStatus(msg, type) {
+      statusEl.textContent = msg;
+      statusEl.className   = 'ocp-status ' + type;
+    }
+    function clearStatus() {
+      statusEl.textContent = '';
+      statusEl.className   = 'ocp-status';
+    }
+
+    cancelBtn?.addEventListener('click', () => {
+      document.querySelector('.alp-modal-overlay')?.remove();
+    });
+
+    submitBtn?.addEventListener('click', async () => {
+      const brand   = document.getElementById('ocp-brand')?.value.trim() || '';
+      const type    = document.getElementById('ocp-type')?.value || '';
+      const urgency = document.getElementById('ocp-urgency')?.value || 'normal';
+      const notes   = document.getElementById('ocp-notes')?.value.trim() || '';
+
+      clearStatus();
+      if (!brand) {
+        showStatus('Please enter a target brand.', 'error');
+        document.getElementById('ocp-brand')?.focus();
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Submitting…';
+
+      try {
+        await window.ALPApi.orderCustomPage({ brand, page_type: type, urgency, notes });
+        document.getElementById(formId).style.display = 'none';
+        document.getElementById('ocp-success-screen').style.display = 'block';
+        cancelBtn.textContent = 'Close';
+        cancelBtn.style.display = 'block';
+        submitBtn.style.display = 'none';
+      } catch (err) {
+        showStatus(err?.message || 'Failed to submit — try again.', 'error');
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Submit Order';
+      }
+    });
+  }
+
   // Hide / disable buttons the current caller can't use, so the UI matches
   // what the backend requireAction() guards will actually accept. Called
   // after every render that could re-insert these controls into the DOM.
@@ -1353,12 +1488,7 @@ const DemoPagesPage = (() => {
       if (window.ALPAuth?.isGod?.()) {
         window.DemoPagesModals.showAddScamPageModal();
       } else {
-        window.showModal({
-          title: 'Order Custom Scampage',
-          content: '<p style="color:var(--text-secondary);font-size:14px;margin:0;">Contact your administrator to request a custom scam page for your account.</p>',
-          confirmText: 'OK',
-          cancelText: null,
-        });
+        _showOrderCustomPageModal();
       }
     }, { signal: sig });
     $('dp-add-website-ai-btn')?.addEventListener('click',()=>window.DemoPagesModals.showAddScamPageWithAIModal(), { signal: sig });

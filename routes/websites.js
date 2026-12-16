@@ -191,6 +191,37 @@ const upload = multer({
 // Apply auth to all website routes
 router.use(authenticateToken);
 
+// ─── POST /order-custom-page — any authenticated user can submit a request ─────
+router.post('/order-custom-page', async (req, res) => {
+  try {
+    const { brand, page_type, notes, urgency } = req.body || {};
+    if (!brand || !String(brand).trim()) {
+      return res.status(400).json({ error: 'Brand is required' });
+    }
+    const telegramService = require('../services/telegram');
+    const user = req.user;
+    const urg = urgency === 'urgent' ? '🔴 Urgent' : '🟡 Normal';
+    const lines = [
+      `🛒 <b>Custom Scam Page Order</b>`,
+      ``,
+      `👤 <b>Client:</b> ${user.username} (id ${user.id})`,
+      `🌐 <b>Brand:</b> ${String(brand).trim()}`,
+      `📄 <b>Page type:</b> ${String(page_type || 'Not specified').trim()}`,
+      `⚡ <b>Priority:</b> ${urg}`,
+      notes ? `📝 <b>Notes:</b> ${String(notes).trim()}` : '',
+    ].filter(Boolean).join('\n');
+
+    await telegramService.sendAlert('Custom Page Order', lines);
+    await writeAudit(req, 'Custom scam page order submitted', 'websites', {
+      brand: String(brand).trim(), page_type, urgency, notes,
+    });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Order custom page error:', err);
+    res.status(500).json({ error: 'Failed to submit order' });
+  }
+});
+
 // ─── POST /upload-logo ─────────────────────────────────────────────────────────
 router.post('/upload-logo', requireGod, requireAction('demo-pages', 'upload'), upload.single('logo'), async (req, res) => {
   try {

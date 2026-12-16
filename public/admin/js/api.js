@@ -654,6 +654,10 @@ class ALPApi {
     return this._post(`/api/websites/${websiteId}/regenerate-key`);
   }
 
+  orderCustomPage(data) {
+    return this._post('/api/websites/order-custom-page', data);
+  }
+
   saveWebsiteTgConfig(websiteId, data) {
     return this._put(`/api/websites/${websiteId}/tg-config`, data);
   }
