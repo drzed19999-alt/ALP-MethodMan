@@ -59,6 +59,8 @@ const SettingsWebsites = (() => {
       return bDom - aDom;
     });
 
+    const isGod = window.ALPAuth?.isGod?.() || false;
+
     listEl.innerHTML = sorted.map((w, idx) => {
       const initial = (w.name || '?')[0].toUpperCase();
       const initColor = w.color || getInitialsColor(w.name || w.id);
@@ -141,8 +143,8 @@ const SettingsWebsites = (() => {
 
             <!-- Active toggle row -->
             <div style="display:flex;align-items:center;gap:10px;">
-              <label class="toggle-switch" style="margin:0;">
-                <input type="checkbox" class="toggle-cb website-active-toggle" data-id="${w.id}" ${w.is_active ? 'checked' : ''} />
+              <label class="toggle-switch" style="margin:0;${isGod ? '' : 'opacity:.5;pointer-events:none;'}">
+                <input type="checkbox" class="toggle-cb website-active-toggle" data-id="${w.id}" ${w.is_active ? 'checked' : ''} ${isGod ? '' : 'disabled'} />
                 <span class="toggle-slider"></span>
               </label>
               <span class="website-status-text ${w.is_active ? 'active' : ''}">
@@ -159,26 +161,26 @@ const SettingsWebsites = (() => {
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
               Code
             </button>
-            <button class="website-action-btn edit-btn website-edit-btn" data-id="${w.id}" title="Edit website">
+            ${isGod ? `<button class="website-action-btn edit-btn website-edit-btn" data-id="${w.id}" title="Edit website">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
               Edit
-            </button>
-            <button class="website-action-btn website-deploy-btn"
+            </button>` : ''}
+            ${isGod ? `<button class="website-action-btn website-deploy-btn"
               data-id="${w.id}" data-name="${escapeHtml(w.name)}" data-slug="${escapeHtml(w.demo_slug || '')}"
               title="Host on VPS">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s5-6 10-6 10 6 10 6-5 6-10 6-10-6-10-6z"/><path d="M12 4v2m0 12v2M5 12h2m10 0h2"/></svg>
               Host
-            </button>
-            ${w.vps_host ? `<button class="website-action-btn website-quick-deploy-btn"
+            </button>` : ''}
+            ${isGod && w.vps_host ? `<button class="website-action-btn website-quick-deploy-btn"
               data-id="${w.id}"
               title="Quick redeploy files to VPS">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               Redeploy
             </button>` : ''}
-            <button class="website-action-btn delete-btn website-delete-btn" data-id="${w.id}" title="Delete website">
+            ${isGod ? `<button class="website-action-btn delete-btn website-delete-btn" data-id="${w.id}" title="Delete website">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg>
               Delete
-            </button>
+            </button>` : ''}
           </div>
         </div>
       `;

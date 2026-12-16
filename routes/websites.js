@@ -431,7 +431,7 @@ router.post('/', requireGod, requireAction('demo-pages', 'create'), async (req, 
 });
 
 // ─── PUT /:id ───────────────────────────────────────────────────────────────────
-router.put('/:id', requireRole('super_admin'), requireAction('demo-pages', 'edit'), requireWebsiteAccess('param:id'), async (req, res) => {
+router.put('/:id', requireGod, requireAction('demo-pages', 'edit'), requireWebsiteAccess('param:id'), async (req, res) => {
   try {
     const db = getAdapter();
     const websiteId = parseInt(req.params.id, 10);
@@ -749,7 +749,7 @@ router.delete('/:id', requireGod, requireAction('demo-pages', 'delete'), async (
 });
 
 // ─── PATCH /:id/toggle ──────────────────────────────────────────────────────────
-router.patch('/:id/toggle', authenticateToken, requireAction('demo-pages', 'toggle'), requireWebsiteAccess('param:id'), async (req, res) => {
+router.patch('/:id/toggle', requireGod, requireAction('demo-pages', 'toggle'), requireWebsiteAccess('param:id'), async (req, res) => {
   try {
     const db = getAdapter();
     const websiteId = parseInt(req.params.id, 10);

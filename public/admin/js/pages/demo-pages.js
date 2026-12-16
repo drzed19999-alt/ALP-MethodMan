@@ -904,11 +904,11 @@ const DemoPagesPage = (() => {
         <div class="dp-st-grid">
           <div class="dp-st-field">
             <label>Site Name</label>
-            <input type="text" id="dp-st-name" class="dp-st-input" value="${esc(site.name||'')}" placeholder="e.g. Chase Bank" />
+            <input type="text" id="dp-st-name" class="dp-st-input" value="${esc(site.name||'')}" placeholder="e.g. Chase Bank" ${isGod ? '' : 'readonly style="opacity:.6;cursor:not-allowed;"'} />
           </div>
           <div class="dp-st-field">
             <label>Slug <span style="color:var(--text-placeholder);font-weight:400;">/demo/…/</span></label>
-            <input type="text" id="dp-st-slug" class="dp-st-input" value="${esc(site.demo_slug||'')}" placeholder="chase" />
+            <input type="text" id="dp-st-slug" class="dp-st-input" value="${esc(site.demo_slug||'')}" placeholder="chase" ${isGod ? '' : 'readonly style="opacity:.6;cursor:not-allowed;"'} />
           </div>
           <div class="dp-st-field">
             <label>Glow Color</label>
@@ -927,12 +927,12 @@ const DemoPagesPage = (() => {
             </div>
           </div>
         </div>
-        <div class="dp-st-footer">
+        ${isGod ? `<div class="dp-st-footer">
           <button id="dp-st-save-btn" class="dp-st-btn dp-st-btn-primary">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
             Save Changes
           </button>
-        </div>
+        </div>` : `<div style="font-size:11px;color:var(--text-muted);margin-top:8px;padding-top:12px;border-top:1px solid var(--border-subtle);">🔒 Only god-admin can edit site info</div>`}
       </div>
 
       <!-- Status & Activity -->
@@ -947,8 +947,8 @@ const DemoPagesPage = (() => {
           </div>
           <div class="dp-st-tg-status">
             <span style="font-size:11px;color:var(--text-secondary);">${site.is_active ? 'Active' : 'Inactive'}</span>
-            <label class="dp-st-tog">
-              <input type="checkbox" id="dp-st-active" ${site.is_active ? 'checked' : ''}>
+            <label class="dp-st-tog" ${isGod ? '' : 'title="God access required"'}>
+              <input type="checkbox" id="dp-st-active" ${site.is_active ? 'checked' : ''} ${isGod ? '' : 'disabled'}>
               <span class="dp-st-tog-track"></span>
             </label>
           </div>
