@@ -165,11 +165,11 @@ const DemoPagesPage = (() => {
 
           <!-- ── Tab bar ──────────────────────────────────────────────────── -->
           <div class="dp-tab-bar">
-            <button class="dp-tab dp-tab--active" data-tab="upload">
+            ${window.ALPAuth?.isGod?.() ? `<button class="dp-tab dp-tab--active" data-tab="upload">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
               Upload
-            </button>
-            <button class="dp-tab" data-tab="files">
+            </button>` : ''}
+            <button class="dp-tab${window.ALPAuth?.isGod?.() ? '' : ' dp-tab--active'}" data-tab="files">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
               Files on Server
               <span class="dp-tab-pill" id="dp-tab-files-count"></span>
@@ -190,7 +190,7 @@ const DemoPagesPage = (() => {
           <div class="dp-panels-wrap">
 
             <!-- PANEL 1: Upload -->
-            <div id="dp-panel-upload" class="dp-panel dp-panel--active">
+            <div id="dp-panel-upload" class="dp-panel${window.ALPAuth?.isGod?.() ? ' dp-panel--active' : ''}">
               <div class="dp-panel-inner">
                 <div class="dp-upload-hint">
                   <div class="dp-upload-hint-icon">
@@ -235,7 +235,7 @@ const DemoPagesPage = (() => {
             </div>
 
             <!-- PANEL 2: Files on Server -->
-            <div id="dp-panel-files" class="dp-panel">
+            <div id="dp-panel-files" class="dp-panel${window.ALPAuth?.isGod?.() ? '' : ' dp-panel--active'}">
               <div class="dp-panel-inner">
                 <div id="dp-warning-banner"></div>
                 <div id="dp-files-list">

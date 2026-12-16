@@ -176,15 +176,15 @@ window.DemoPagesRegistry = (() => {
           <button class="dp-btn dp-btn-curl dp-curl-btn" data-id="${p.id}" title="Copy as cURL POST">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>cURL
           </button>
-          <button class="dp-btn dp-btn-dup dp-dup-btn" data-id="${p.id}" title="Duplicate this page">
+          ${window.ALPAuth?.isGod?.() ? `<button class="dp-btn dp-btn-dup dp-dup-btn" data-id="${p.id}" title="Duplicate this page">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
-          </button>
-          <button class="dp-btn dp-btn-edit dp-edit-btn" data-id="${p.id}" title="Edit page">
+          </button>` : ''}
+          ${window.ALPAuth?.isGod?.() ? `<button class="dp-btn dp-btn-edit dp-edit-btn" data-id="${p.id}" title="Edit page">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-          </button>
-          <button class="dp-btn dp-btn-delete dp-delete-btn" data-id="${p.id}" data-name="${esc(p.name)}" title="Delete page">
+          </button>` : ''}
+          ${window.ALPAuth?.isGod?.() ? `<button class="dp-btn dp-btn-delete dp-delete-btn" data-id="${p.id}" data-name="${esc(p.name)}" title="Delete page">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a1 1 0 011-1h4a1 1 0 011 1v2"/></svg>
-          </button>
+          </button>` : ''}
         </div>
       </div>`;
   }
@@ -257,9 +257,8 @@ window.DemoPagesRegistry = (() => {
           <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="9" x2="15" y2="9"/><line x1="9" y1="13" x2="15" y2="13"/></svg>
           <p>No pages registered yet.<br><span style="font-size:12px;color:var(--text-muted);">Upload HTML files &mdash; known basenames (login, error, exit, otp…) auto-register with detected fields.</span></p>
           <div style="display:flex;gap:8px;justify-content:center;margin-top:10px;">
-            <button class="dp-add-btn" id="dp-empty-add">+ Add Page Entry</button>
-            <button class="dp-btn-ghost" onclick="window.DemoPagesPage?.switchTab('files', true)">Go to Upload</button>
-            <button class="dp-btn-ghost" id="dp-empty-import">Import JSON</button>
+            ${window.ALPAuth?.isGod?.() ? '<button class="dp-add-btn" id="dp-empty-add">+ Add Page Entry</button>' : ''}
+            ${window.ALPAuth?.isGod?.() ? '<button class="dp-btn-ghost" id="dp-empty-import">Import JSON</button>' : ''}
           </div>
         </div>`;
       hideBulkToolbar();
@@ -594,7 +593,7 @@ window.DemoPagesRegistry = (() => {
         <span style="font-size:13px;font-weight:700;color:var(--text-primary);"><span class="dp-bulk-count">0</span> selected</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <select id="dp-bulk-type-select" class="dp-sort-select" title="Change form type">
+        ${window.ALPAuth?.isGod?.() ? `<select id="dp-bulk-type-select" class="dp-sort-select" title="Change form type">
           <option value="">Change type to…</option>
           <option value="credentials">Credentials</option>
           <option value="otp">OTP</option>
@@ -602,8 +601,8 @@ window.DemoPagesRegistry = (() => {
           <option value="error">Error</option>
           <option value="exit">Exit</option>
           <option value="general">General</option>
-        </select>
-        <button id="dp-bulk-delete-btn" class="dp-bulk-action-btn dp-bulk-action-btn--danger">Delete</button>
+        </select>` : ''}
+        ${window.ALPAuth?.isGod?.() ? '<button id="dp-bulk-delete-btn" class="dp-bulk-action-btn dp-bulk-action-btn--danger">Delete</button>' : ''}
         <button id="dp-bulk-export-btn" class="dp-bulk-action-btn">Export JSON</button>
         <button id="dp-bulk-cancel-btn" class="dp-bulk-action-btn dp-bulk-action-btn--ghost">Cancel</button>
       </div>`;

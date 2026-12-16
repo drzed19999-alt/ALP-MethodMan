@@ -491,21 +491,21 @@ window.DemoPagesFiles = (() => {
           </span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <button id="dp-files-bulk-register" class="dp-bulk-action-btn" style="background:rgba(245,158,11,.1);color:#f59e0b;border-color:rgba(245,158,11,.22);">
+          ${window.ALPAuth?.isGod?.() ? `<button id="dp-files-bulk-register" class="dp-bulk-action-btn" style="background:rgba(245,158,11,.1);color:#f59e0b;border-color:rgba(245,158,11,.22);">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <rect x="3" y="3" width="18" height="18" rx="2"/>
               <line x1="9" y1="9" x2="15" y2="9"/>
               <line x1="9" y1="13" x2="15" y2="13"/>
             </svg>
             Register Selected
-          </button>
-          <button id="dp-files-bulk-delete" class="dp-bulk-action-btn dp-bulk-action-btn--danger">
+          </button>` : ''}
+          ${window.ALPAuth?.isGod?.() ? `<button id="dp-files-bulk-delete" class="dp-bulk-action-btn dp-bulk-action-btn--danger">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <polyline points="3 6 5 6 21 6"/>
               <path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a1 1 0 011-1h4a1 1 0 011 1v2"/>
             </svg>
             Delete Selected
-          </button>
+          </button>` : ''}
           <button id="dp-files-bulk-cancel" class="dp-bulk-action-btn dp-bulk-action-btn--ghost">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="18" y1="6" x2="6" y2="18"/>
@@ -634,13 +634,13 @@ window.DemoPagesFiles = (() => {
         </button>`;
     }
 
-    // Rename + Replace + Download + Delete are universal
-    actions += `<button class="dp-file-rename-btn" data-file="${esc(f.name)}" title="Rename file">
+    const _isGod = window.ALPAuth?.isGod?.();
+    if (_isGod) actions += `<button class="dp-file-rename-btn" data-file="${esc(f.name)}" title="Rename file">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4 12.5-12.5z"/>
         </svg>
       </button>`;
-    actions += `<button class="dp-file-replace-btn" data-file="${esc(f.name)}" title="Replace with new file">
+    if (_isGod) actions += `<button class="dp-file-replace-btn" data-file="${esc(f.name)}" title="Replace with new file">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 014-4h14"/>
           <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 01-4 4H3"/>
@@ -653,7 +653,7 @@ window.DemoPagesFiles = (() => {
           <line x1="12" y1="15" x2="12" y2="3"/>
         </svg>
       </button>`;
-    actions += `<button class="dp-file-delete-btn" data-file="${esc(f.name)}" title="Delete File">
+    if (_isGod) actions += `<button class="dp-file-delete-btn" data-file="${esc(f.name)}" title="Delete File">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="3 6 5 6 21 6"/>
           <path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a1 1 0 011-1h4a1 1 0 011 1v2"/>
