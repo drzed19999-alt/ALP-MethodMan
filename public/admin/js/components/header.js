@@ -934,7 +934,10 @@ const ALPHeader = (() => {
       _syncStepEls[id] = el;
     }
     el.className = `alp-sync-step ${status || ''}`;
-    el.textContent = `${icon} ${label}`;
+    // Preserve existing label when done/error events omit it
+    const displayLabel = label != null ? label : (el.dataset.label || String(id));
+    if (label != null) el.dataset.label = label;
+    el.textContent = `${icon} ${displayLabel}`;
   }
 
   function _syncFinish(success, duration) {
