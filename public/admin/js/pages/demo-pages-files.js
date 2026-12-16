@@ -432,14 +432,14 @@ window.DemoPagesFiles = (() => {
         ${typeCounts.other  ? `<span class="dp-stat-chip dp-stat-chip--other">Other ${typeCounts.other}</span>`     : ''}
         ${_brokenLinks && Object.keys(_brokenLinks).length ? `<span class="dp-stat-chip" style="background:rgba(239,68,68,.12);color:#ef4444;border-color:rgba(239,68,68,.28);">⚠ ${Object.keys(_brokenLinks).length} with broken refs</span>` : ''}
         <div style="flex:1;"></div>
-        <button id="dp-download-all-btn" class="dp-btn-ghost" style="padding:5px 12px;font-size:11px;height:auto;">
+        ${window.ALPAuth?.isGod?.() ? `<button id="dp-download-all-btn" class="dp-btn-ghost" style="padding:5px 12px;font-size:11px;height:auto;">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
           Download All
-        </button>
+        </button>` : ''}
       </div>`;
 
     // ── 2. Type filter pills ───────────────────────────────────────────────
@@ -646,7 +646,7 @@ window.DemoPagesFiles = (() => {
           <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 01-4 4H3"/>
         </svg>
       </button>`;
-    actions += `<button class="dp-file-download-btn" data-file="${esc(f.name)}" title="Download File">
+    if (_isGod) actions += `<button class="dp-file-download-btn" data-file="${esc(f.name)}" title="Download File">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
           <polyline points="7 10 12 15 17 10"/>
