@@ -153,6 +153,17 @@ const ALPHeader = (() => {
             </svg>
           </button>` : ''}
 
+        <!-- Sync (Deploy Now) — god only -->
+        ${role === 'god' ? `
+        <button class="header-action header-sync-btn" id="header-sync-btn" title="Sync: git pull + npm install + pm2 restart">
+          <svg class="header-sync-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+            <polyline points="1 4 1 10 7 10"/>
+            <polyline points="23 20 23 14 17 14"/>
+            <path d="M20.49 9A9 9 0 005.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 013.51 15"/>
+          </svg>
+          <span class="header-sync-label">Sync</span>
+        </button>` : ''}
+
         <!-- Danger Bell — flagged domains + VPS issues -->
         <div class="header-danger-wrap" id="header-danger-wrap">
           <button class="header-action header-action-danger" id="header-danger-btn" title="Threats">
@@ -748,11 +759,315 @@ const ALPHeader = (() => {
     if (off) off.style.display = showing ? 'none'  : 'block';
   }
 
+  // ── Sync button: floating deploy terminal ──────────────────────────────────
+  (function _injectSyncStyles() {
+    if (document.getElementById('alp-sync-css')) return;
+    const st = document.createElement('style');
+    st.id = 'alp-sync-css';
+    st.textContent = `
+      /* ── Sync button ── */
+      .header-sync-btn {
+        width: auto !important;
+        padding: 0 10px !important;
+        gap: 5px;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: .4px;
+        color: var(--accent-primary) !important;
+        border: 1px solid color-mix(in srgb, var(--accent-primary) 30%, transparent) !important;
+        border-radius: 8px !important;
+      }
+      .header-sync-btn:hover {
+        background: color-mix(in srgb, var(--accent-primary) 12%, transparent) !important;
+        color: var(--accent-primary) !important;
+        border-color: color-mix(in srgb, var(--accent-primary) 55%, transparent) !important;
+      }
+      .header-sync-btn.syncing {
+        opacity: .7;
+        pointer-events: none;
+      }
+      .header-sync-btn.syncing .header-sync-icon {
+        animation: alp-spin 0.9s linear infinite;
+      }
+      @keyframes alp-spin { to { transform: rotate(360deg); } }
+      .header-sync-label { line-height: 1; }
+
+      /* ── Floating deploy terminal overlay ── */
+      .alp-sync-overlay {
+        position: fixed; inset: 0;
+        background: rgba(0,0,0,.72);
+        backdrop-filter: blur(6px);
+        z-index: 9000;
+        display: flex; align-items: center; justify-content: center;
+        padding: 20px;
+      }
+      .alp-sync-panel {
+        background: #0d0d0f;
+        border: 1px solid rgba(255,255,255,.1);
+        border-radius: 14px;
+        width: 100%; max-width: 680px;
+        max-height: 82vh;
+        display: flex; flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 30px 80px rgba(0,0,0,.7);
+      }
+      .alp-sync-hdr {
+        padding: 14px 18px;
+        border-bottom: 1px solid rgba(255,255,255,.08);
+        display: flex; align-items: center; gap: 10px;
+      }
+      .alp-sync-hdr-dot {
+        width: 8px; height: 8px; border-radius: 50%;
+        background: var(--accent-primary);
+        box-shadow: 0 0 6px var(--accent-primary);
+        flex-shrink: 0;
+      }
+      .alp-sync-hdr-dot.done  { background: #34d399; box-shadow: 0 0 6px #34d399; }
+      .alp-sync-hdr-dot.error { background: #f87171; box-shadow: 0 0 6px #f87171; }
+      .alp-sync-title {
+        flex: 1; font-size: 13px; font-weight: 700;
+        color: #e2e8f0; letter-spacing: .3px;
+      }
+      .alp-sync-close {
+        background: transparent; border: 1px solid rgba(255,255,255,.12);
+        color: #94a3b8; border-radius: 7px;
+        width: 30px; height: 30px;
+        display: flex; align-items: center; justify-content: center;
+        font-size: 18px; cursor: pointer; line-height: 1;
+      }
+      .alp-sync-close:hover { background: rgba(255,255,255,.08); color: #e2e8f0; }
+      .alp-sync-steps {
+        padding: 12px 18px 8px;
+        display: flex; gap: 6px; flex-wrap: wrap;
+        border-bottom: 1px solid rgba(255,255,255,.06);
+      }
+      .alp-sync-step {
+        font-size: 11px; font-weight: 600;
+        padding: 3px 10px; border-radius: 20px;
+        background: rgba(255,255,255,.06);
+        color: #64748b;
+        display: flex; align-items: center; gap: 5px;
+        transition: all .2s;
+      }
+      .alp-sync-step.running { background: color-mix(in srgb,var(--accent-primary) 15%,transparent); color: var(--accent-primary); }
+      .alp-sync-step.done    { background: rgba(52,211,153,.12); color: #34d399; }
+      .alp-sync-step.error   { background: rgba(248,113,113,.12); color: #f87171; }
+      .alp-sync-log {
+        flex: 1; overflow-y: auto; padding: 12px 18px;
+        font-family: 'Cascadia Code', 'Fira Code', monospace;
+        font-size: 11.5px; line-height: 1.65;
+        min-height: 180px;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255,255,255,.1) transparent;
+      }
+      .alp-sync-log-line { color: #94a3b8; word-break: break-all; }
+      .alp-sync-log-line.info    { color: #94a3b8; }
+      .alp-sync-log-line.success { color: #34d399; }
+      .alp-sync-log-line.warning { color: #fbbf24; }
+      .alp-sync-log-line.error   { color: #f87171; }
+      .alp-sync-summary {
+        padding: 12px 18px;
+        border-top: 1px solid rgba(255,255,255,.08);
+        font-size: 13px; font-weight: 700; text-align: center;
+        display: none;
+      }
+      .alp-sync-summary.ok  { color: #34d399; }
+      .alp-sync-summary.err { color: #f87171; }
+    `;
+    document.head.appendChild(st);
+  })();
+
+  let _syncOverlay = null;
+  let _syncEs = null;
+
+  function _closeSyncOverlay() {
+    if (_syncEs) { try { _syncEs.close(); } catch {} _syncEs = null; }
+    if (_syncOverlay) { _syncOverlay.remove(); _syncOverlay = null; }
+    document.getElementById('header-sync-btn')?.classList.remove('syncing');
+  }
+
+  function _openSyncTerminal() {
+    if (_syncOverlay) return; // already open
+    const ov = document.createElement('div');
+    ov.className = 'alp-sync-overlay';
+    ov.innerHTML = `
+      <div class="alp-sync-panel">
+        <div class="alp-sync-hdr">
+          <span class="alp-sync-hdr-dot" id="alp-sync-dot"></span>
+          <span class="alp-sync-title" id="alp-sync-title">Syncing panel…</span>
+          <button class="alp-sync-close" id="alp-sync-close">×</button>
+        </div>
+        <div class="alp-sync-steps" id="alp-sync-steps"></div>
+        <div class="alp-sync-log" id="alp-sync-log"></div>
+        <div class="alp-sync-summary" id="alp-sync-summary"></div>
+      </div>`;
+    document.body.appendChild(ov);
+    _syncOverlay = ov;
+
+    document.getElementById('alp-sync-close').addEventListener('click', _closeSyncOverlay);
+    ov.addEventListener('click', (e) => { if (e.target === ov) _closeSyncOverlay(); });
+    return ov;
+  }
+
+  function _syncLog(line, level) {
+    const log = document.getElementById('alp-sync-log');
+    if (!log) return;
+    const el = document.createElement('div');
+    el.className = `alp-sync-log-line ${level || 'info'}`;
+    const escaped = (window.AlpUtil?.escapeHtml || (s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')))(line);
+    el.innerHTML = escaped;
+    log.appendChild(el);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  const _syncStepEls = {};
+  function _syncStep(id, label, status) {
+    const container = document.getElementById('alp-sync-steps');
+    if (!container) return;
+    let el = _syncStepEls[id];
+    const icon = { running: '⟳', done: '✓', error: '✗' }[status] || '·';
+    if (!el) {
+      el = document.createElement('span');
+      el.className = `alp-sync-step ${status || ''}`;
+      el.dataset.id = id;
+      container.appendChild(el);
+      _syncStepEls[id] = el;
+    }
+    el.className = `alp-sync-step ${status || ''}`;
+    el.textContent = `${icon} ${label}`;
+  }
+
+  function _syncFinish(success, duration) {
+    const dot   = document.getElementById('alp-sync-dot');
+    const title = document.getElementById('alp-sync-title');
+    const summ  = document.getElementById('alp-sync-summary');
+    if (dot)   { dot.className = `alp-sync-hdr-dot ${success ? 'done' : 'error'}`; }
+    if (title) { title.textContent = success ? `Done in ${duration}s` : 'Sync failed'; }
+    if (summ) {
+      summ.style.display = 'block';
+      summ.className = `alp-sync-summary ${success ? 'ok' : 'err'}`;
+      summ.textContent = success
+        ? `✓  Synced successfully in ${duration}s — panel restarted`
+        : `✗  Sync failed — check logs above`;
+    }
+    document.getElementById('header-sync-btn')?.classList.remove('syncing');
+  }
+
+  function _startSyncDeploy(deployId) {
+    const startMs = Date.now();
+    let finished = false;
+    let restarting = false;
+    let nextSeq = 0;
+    const seenSeq = new Set();
+    const token = localStorage.getItem('alp_token') || sessionStorage.getItem('alp_token') || '';
+
+    const waitHealth = () => {
+      if (finished) return;
+      finished = true;
+      _syncLog('↻ Panel restarting — waiting for health check…', 'warning');
+      let tries = 0;
+      const tick = async () => {
+        tries++;
+        try {
+          const r = await fetch(`/api/health?t=${Date.now()}`, { cache: 'no-store' });
+          if (r.ok) {
+            _syncLog('✓ Panel is back online!', 'success');
+            _syncFinish(true, ((Date.now() - startMs) / 1000).toFixed(1));
+            return;
+          }
+        } catch {}
+        if (tries >= 25) {
+          _syncLog('⚠ Restart check timed out — refresh to verify', 'warning');
+          _syncFinish(false, ((Date.now() - startMs) / 1000).toFixed(1));
+          return;
+        }
+        setTimeout(tick, 1500);
+      };
+      setTimeout(tick, 1200);
+    };
+
+    const onMsg = (msg) => {
+      if (finished || !msg) return;
+      if (msg.seq != null) {
+        if (seenSeq.has(msg.seq)) return;
+        seenSeq.add(msg.seq);
+        if (msg.seq >= nextSeq) nextSeq = msg.seq + 1;
+      }
+      if      (msg.type === 'step')       _syncStep(msg.id, msg.label, msg.status);
+      else if (msg.type === 'log')        _syncLog(msg.line ?? msg.message, msg.level);
+      else if (msg.type === 'restarting') { restarting = true; if (msg.message) _syncLog(msg.message, 'warning'); }
+      else if (msg.type === 'done') {
+        finished = true;
+        _syncFinish(msg.success !== false && msg.ok !== false, msg.duration || ((Date.now() - startMs) / 1000).toFixed(1));
+        if (_syncEs) { _syncEs.close(); _syncEs = null; }
+      }
+      else if (msg.type === 'error') {
+        finished = true;
+        _syncLog(msg.message, 'error');
+        _syncFinish(false, ((Date.now() - startMs) / 1000).toFixed(1));
+        if (_syncEs) { _syncEs.close(); _syncEs = null; }
+      }
+    };
+
+    let es = new EventSource(`/api/deploy/stream?id=${encodeURIComponent(deployId)}&token=${encodeURIComponent(token)}`);
+    _syncEs = es;
+
+    es.onmessage = (evt) => { try { onMsg(JSON.parse(evt.data)); } catch {} };
+    es.onerror = async () => {
+      if (es) { es.close(); _syncEs = null; }
+      if (finished) return;
+      if (restarting) { waitHealth(); return; }
+      try {
+        const r = await fetch(`/api/deploy/status?id=${encodeURIComponent(deployId)}&since=${nextSeq}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          cache: 'no-store',
+        });
+        if (r.status === 404 || r.status >= 500) { waitHealth(); return; }
+        if (r.ok) {
+          const d = await r.json();
+          (d.logs || []).forEach(onMsg);
+          if (!finished && (d.status === 'done' || d.status === 'success')) {
+            onMsg({ type: 'done', success: true });
+            return;
+          }
+        }
+      } catch { waitHealth(); return; }
+      if (!finished) waitHealth();
+    };
+  }
+
+  function _initSyncBtn(signal) {
+    const btn = document.getElementById('header-sync-btn');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      window.showModal({
+        title:   'Sync Panel',
+        content: '<p style="color:var(--text-secondary);font-size:14px;">Pull the latest code from git, run <code style="background:rgba(255,255,255,0.06);padding:2px 6px;border-radius:4px;">npm install</code>, and restart the PM2 process.</p>',
+        confirmText: 'Deploy Now',
+        onConfirm: async () => {
+          try {
+            btn.classList.add('syncing');
+            _openSyncTerminal();
+            const { deployId } = await window.ALPApi._request('POST', '/api/deploy/panel');
+            _startSyncDeploy(deployId);
+          } catch (ex) {
+            btn.classList.remove('syncing');
+            _closeSyncOverlay();
+            window.showToast('Failed to start sync: ' + ex.message, 'error');
+          }
+        },
+      });
+    }, { signal });
+  }
+
   function initHeader() {
     // Tear down any previous persistent listeners (prevents listener leaks on refreshHeader())
     if (_hdrAbort) { try { _hdrAbort.abort(); } catch (_) {} }
     _hdrAbort = new AbortController();
     const signal = _hdrAbort.signal;
+
+    // ── Sync (Deploy Now) button — god only ────────────────────────────────
+    _initSyncBtn(signal);
 
     // View-as-user picker (god only). Non-god never gets the button rendered.
     const viewAsBtn = document.getElementById('header-view-as-btn');
