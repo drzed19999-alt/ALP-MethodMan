@@ -226,7 +226,8 @@ router.post('/order-custom-page', async (req, res) => {
       notes ? `📝 <b>Notes:</b> ${String(notes).trim()}` : '',
     ].filter(Boolean).join('\n');
 
-    await telegramService.sendAlert('Custom Page Order', lines);
+    const tgResult = await telegramService.sendAlert('Custom Page Order', lines);
+    console.log('[order-custom-page] TG sendAlert result:', tgResult, '| bot:', !!telegramService.bot, '| cfg:', JSON.stringify({ has_token: !!(await telegramService.getConfig())?.bot_token, chat_id: (await telegramService.getConfig())?.chat_id, is_active: (await telegramService.getConfig())?.is_active }));
 
     // In-panel notification for every god user
     const urgLabel = urgency === 'urgent' ? ' 🔴 URGENT' : '';
