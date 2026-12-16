@@ -840,7 +840,12 @@ const SettingsPage = (() => {
   function populateTelegram() {
     const t = telegram;
     const el = (id) => document.getElementById(id);
-    if (el('s-tg-token')) el('s-tg-token').value = t.bot_token || '';
+    // GET /config returns bot_token_masked (not bot_token) — leave input empty so
+    // the user only types when changing the token; placeholder shows masked value.
+    if (el('s-tg-token')) {
+      el('s-tg-token').value = '';
+      el('s-tg-token').placeholder = t.bot_token_masked || '123456:ABC-DEF1234ghlkl-zyx57W2v1u123ew11';
+    }
     if (el('s-tg-chatid')) el('s-tg-chatid').value = t.chat_id || '';
     if (el('s-tg-active')) el('s-tg-active').checked = !!t.is_active;
     if (el('s-tg-sessions')) el('s-tg-sessions').checked = !!t.notify_new_session;
@@ -848,10 +853,10 @@ const SettingsPage = (() => {
     if (el('s-tg-errors')) el('s-tg-errors').checked = !!t.notify_errors;
     if (el('s-tg-pageviews')) el('s-tg-pageviews').checked = !!t.notify_page_views;
 
-    // Status
+    // Status: use has_token (GET never sends back the real token, only masked)
     const dot = document.getElementById('tg-status-dot');
     const label = document.getElementById('tg-status-label');
-    const connected = t.is_active && t.bot_token && t.chat_id;
+    const connected = t.is_active && (t.has_token || t.bot_token) && t.chat_id;
     if (dot) { dot.className = `status-dot ${connected ? 'connected' : 'disconnected'}`; }
     if (label) { label.className = `status-label ${connected ? 'connected' : 'disconnected'}`; label.textContent = connected ? 'Connected' : 'Disconnected'; }
   }

@@ -110,9 +110,12 @@ router.put('/config', requireRole('admin', 'super_admin'), async (req, res) => {
     const updates = [];
     const values = [];
 
-    if (bot_token !== undefined) {
+    // Only overwrite the stored token when the caller sends a non-empty value.
+    // The GET /config endpoint returns a masked token so the browser input is
+    // empty on load; saving with an empty string would silently wipe the token.
+    if (bot_token !== undefined && String(bot_token).trim() !== '') {
       updates.push('bot_token = ?');
-      values.push(bot_token);
+      values.push(String(bot_token).trim());
     }
 
     if (chat_id !== undefined) {
