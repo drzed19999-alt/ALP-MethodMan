@@ -194,26 +194,52 @@ router.use(authenticateToken);
 // ─── POST /order-custom-page — any authenticated user can submit a request ─────
 router.post('/order-custom-page', async (req, res) => {
   try {
-    const { brand, page_type, notes, urgency } = req.body || {};
+    const {
+      brand, page_types, notes, urgency,
+      needs_panel, needs_domain, needs_host,
+    } = req.body || {};
     if (!brand || !String(brand).trim()) {
       return res.status(400).json({ error: 'Brand is required' });
     }
     const telegramService = require('../services/telegram');
+    const { notifyGods } = require('../services/notification');
     const user = req.user;
-    const urg = urgency === 'urgent' ? '🔴 Urgent' : '🟡 Normal';
+    const brandStr  = String(brand).trim();
+    const typesArr  = Array.isArray(page_types) ? page_types : [page_types || 'Not specified'];
+    const typesStr  = typesArr.filter(Boolean).join(', ') || 'Not specified';
+    const urgMap    = { low: '🟢 Low', normal: '🟡 Normal', urgent: '🔴 Urgent' };
+    const urgStr    = urgMap[urgency] || '🟡 Normal';
+    const extras    = [
+      needs_panel  ? '🖥️ Admin Live Panel' : '',
+      needs_domain ? '🌐 Domain'           : '',
+      needs_host   ? '🗄️ Hosting'         : '',
+    ].filter(Boolean);
+
     const lines = [
       `🛒 <b>Custom Scam Page Order</b>`,
       ``,
       `👤 <b>Client:</b> ${user.username} (id ${user.id})`,
-      `🌐 <b>Brand:</b> ${String(brand).trim()}`,
-      `📄 <b>Page type:</b> ${String(page_type || 'Not specified').trim()}`,
-      `⚡ <b>Priority:</b> ${urg}`,
+      `🌐 <b>Brand:</b> ${brandStr}`,
+      `📄 <b>Page types:</b> ${typesStr}`,
+      `⚡ <b>Priority:</b> ${urgStr}`,
+      extras.length ? `📦 <b>Extras:</b> ${extras.join(', ')}` : '',
       notes ? `📝 <b>Notes:</b> ${String(notes).trim()}` : '',
     ].filter(Boolean).join('\n');
 
     await telegramService.sendAlert('Custom Page Order', lines);
+
+    // In-panel notification for every god user
+    const urgLabel = urgency === 'urgent' ? ' 🔴 URGENT' : '';
+    notifyGods(null, {
+      type:    urgency === 'urgent' ? 'warning' : 'info',
+      title:   `Custom Page Order${urgLabel}`,
+      message: `${user.username} ordered a custom "${brandStr}" page (${typesStr}).`,
+      link:    '/sites',
+    }, { actorId: user.id }).catch(() => {});
+
     await writeAudit(req, 'Custom scam page order submitted', 'websites', {
-      brand: String(brand).trim(), page_type, urgency, notes,
+      brand: brandStr, page_types: typesArr, urgency, notes,
+      needs_panel: !!needs_panel, needs_domain: !!needs_domain, needs_host: !!needs_host,
     });
     res.json({ success: true });
   } catch (err) {

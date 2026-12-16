@@ -1300,102 +1300,298 @@ const DemoPagesPage = (() => {
 
   // ─── Order Custom Scam Page modal (non-god users) ─────────────────────────
   function _showOrderCustomPageModal() {
-    const formId   = 'ocp-form-' + Date.now();
-    const statusId = 'ocp-status-' + Date.now();
-    const css = `
-      <style>
-        .ocp-form { display:flex; flex-direction:column; gap:14px; }
-        .ocp-field { display:flex; flex-direction:column; gap:5px; }
-        .ocp-label { font-size:12px; font-weight:600; color:var(--text-secondary); text-transform:uppercase; letter-spacing:.5px; }
-        .ocp-input, .ocp-select, .ocp-textarea {
-          background:var(--input-bg,#1a1a2e); border:1px solid var(--border,#2a2a4a);
-          border-radius:7px; padding:9px 12px; font-size:13.5px; color:var(--text-primary);
-          font-family:inherit; outline:none; transition:border-color .15s;
-        }
-        .ocp-input:focus, .ocp-select:focus, .ocp-textarea:focus { border-color:var(--accent,#f5c518); }
-        .ocp-textarea { resize:vertical; min-height:72px; }
-        .ocp-select option { background:#1a1a2e; }
-        .ocp-row { display:flex; gap:10px; }
-        .ocp-row > * { flex:1; }
-        .ocp-status { font-size:13px; padding:8px 12px; border-radius:7px; display:none; margin-top:2px; }
-        .ocp-status.error { background:rgba(239,68,68,.1); color:#f87171; border:1px solid rgba(239,68,68,.25); display:block; }
-        .ocp-status.success { background:rgba(34,197,94,.1); color:#4ade80; border:1px solid rgba(34,197,94,.25); display:block; }
-        .ocp-footer { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
-        .ocp-btn { padding:8px 18px; border-radius:7px; font-size:13.5px; font-weight:600; cursor:pointer; border:none; font-family:inherit; transition:opacity .15s; }
-        .ocp-btn:disabled { opacity:.5; cursor:not-allowed; }
-        .ocp-btn-cancel { background:var(--surface-2,#2a2a4a); color:var(--text-secondary); }
-        .ocp-btn-submit { background:var(--accent,#f5c518); color:#111; }
-        .ocp-btn-submit:hover:not(:disabled) { opacity:.88; }
-        .ocp-success-screen { text-align:center; padding:12px 0 4px; display:none; }
-        .ocp-success-icon { font-size:40px; margin-bottom:10px; }
-        .ocp-success-title { font-size:16px; font-weight:700; color:var(--text-primary); margin-bottom:6px; }
-        .ocp-success-desc { font-size:13px; color:var(--text-secondary); line-height:1.5; }
-      </style>`;
+    const uid = Date.now();
+
+    const DEFAULT_TYPES = [
+      'Login / Credentials', 'OTP / 2FA Code', 'Authenticator Push',
+      'SMS / Phone Code', 'Loading / Redirect', 'Multi-step Flow',
+    ];
+
+    const css = `<style>
+      /* ── wrapper ── */
+      .ocp { display:flex; flex-direction:column; gap:20px; }
+
+      /* ── section label ── */
+      .ocp-label {
+        font-size:11px; font-weight:700; letter-spacing:.7px; text-transform:uppercase;
+        color:var(--text-muted,#6b7280); margin-bottom:6px;
+      }
+
+      /* ── text input ── */
+      .ocp-input, .ocp-textarea {
+        width:100%; background:var(--surface-2,rgba(255,255,255,.04));
+        border:1.5px solid var(--border,rgba(255,255,255,.1));
+        border-radius:9px; padding:10px 14px;
+        font-size:13.5px; color:var(--text-primary,#f1f1f1); font-family:inherit;
+        outline:none; box-sizing:border-box; transition:border-color .15s, box-shadow .15s;
+      }
+      .ocp-input:focus, .ocp-textarea:focus {
+        border-color:var(--accent,#f5c518);
+        box-shadow:0 0 0 3px rgba(245,197,24,.12);
+      }
+      .ocp-input.error { border-color:#ef4444; box-shadow:0 0 0 3px rgba(239,68,68,.12); }
+      .ocp-textarea { resize:vertical; min-height:68px; }
+
+      /* ── chips (page type multi-select) ── */
+      .ocp-chips { display:flex; flex-wrap:wrap; gap:7px; }
+      .ocp-chip {
+        display:inline-flex; align-items:center; gap:5px;
+        padding:5px 12px; border-radius:20px; font-size:12.5px; font-weight:500;
+        border:1.5px solid var(--border,rgba(255,255,255,.12));
+        color:var(--text-secondary,#9ca3af);
+        background:var(--surface-2,rgba(255,255,255,.04));
+        cursor:pointer; user-select:none; transition:all .15s;
+      }
+      .ocp-chip:hover { border-color:var(--accent,#f5c518); color:var(--accent,#f5c518); }
+      .ocp-chip.on {
+        background:rgba(245,197,24,.12); border-color:var(--accent,#f5c518);
+        color:var(--accent,#f5c518); font-weight:600;
+      }
+      .ocp-chip.on::before { content:'✓ '; font-size:11px; }
+      .ocp-chip-add {
+        border-style:dashed; color:var(--text-muted,#6b7280);
+      }
+      .ocp-chip-add:hover { color:var(--accent,#f5c518); border-color:var(--accent,#f5c518); }
+      .ocp-custom-add { display:flex; gap:6px; margin-top:6px; }
+      .ocp-custom-add input {
+        flex:1; background:var(--surface-2,rgba(255,255,255,.04));
+        border:1.5px solid var(--border,rgba(255,255,255,.1));
+        border-radius:8px; padding:6px 10px; font-size:12.5px;
+        color:var(--text-primary,#f1f1f1); font-family:inherit; outline:none;
+        transition:border-color .15s;
+      }
+      .ocp-custom-add input:focus { border-color:var(--accent,#f5c518); }
+      .ocp-custom-add button {
+        padding:6px 12px; border-radius:8px; font-size:12.5px; font-weight:600;
+        background:var(--accent,#f5c518); color:#111; border:none; cursor:pointer;
+        white-space:nowrap;
+      }
+
+      /* ── priority radios ── */
+      .ocp-radios { display:flex; gap:8px; }
+      .ocp-radio { flex:1; display:flex; align-items:center; gap:9px; cursor:pointer; }
+      .ocp-radio input { display:none; }
+      .ocp-radio-card {
+        flex:1; display:flex; align-items:center; justify-content:center; gap:7px;
+        padding:9px 10px; border-radius:10px; font-size:13px; font-weight:600;
+        border:2px solid var(--border,rgba(255,255,255,.1));
+        color:var(--text-secondary,#9ca3af);
+        background:var(--surface-2,rgba(255,255,255,.04));
+        transition:all .15s; cursor:pointer;
+      }
+      .ocp-radio input:checked + .ocp-radio-card.low   {
+        border-color:#22c55e; color:#22c55e; background:rgba(34,197,94,.1);
+        box-shadow:0 0 0 2px rgba(34,197,94,.18);
+      }
+      .ocp-radio input:checked + .ocp-radio-card.normal {
+        border-color:#eab308; color:#eab308; background:rgba(234,179,8,.1);
+        box-shadow:0 0 0 2px rgba(234,179,8,.18);
+      }
+      .ocp-radio input:checked + .ocp-radio-card.urgent {
+        border-color:#ef4444; color:#ef4444; background:rgba(239,68,68,.1);
+        box-shadow:0 0 0 2px rgba(239,68,68,.18);
+      }
+      .ocp-radio-card:hover { border-color:rgba(255,255,255,.25); }
+
+      /* ── extras toggles ── */
+      .ocp-extras { display:flex; gap:8px; flex-wrap:wrap; }
+      .ocp-toggle {
+        display:flex; align-items:center; gap:8px; padding:9px 14px; border-radius:10px;
+        border:1.5px solid var(--border,rgba(255,255,255,.1));
+        background:var(--surface-2,rgba(255,255,255,.04));
+        font-size:13px; font-weight:500; color:var(--text-secondary,#9ca3af);
+        cursor:pointer; user-select:none; transition:all .15s;
+      }
+      .ocp-toggle:hover { border-color:rgba(255,255,255,.22); }
+      .ocp-toggle.on {
+        border-color:var(--accent,#f5c518); color:var(--accent,#f5c518);
+        background:rgba(245,197,24,.08);
+      }
+      .ocp-toggle input { display:none; }
+      .ocp-toggle-dot {
+        width:16px; height:16px; border-radius:50%; border:2px solid currentColor;
+        display:flex; align-items:center; justify-content:center; flex-shrink:0;
+        font-size:10px; transition:all .15s;
+      }
+      .ocp-toggle.on .ocp-toggle-dot { background:currentColor; color:#111; }
+      .ocp-toggle.on .ocp-toggle-dot::after { content:'✓'; font-weight:900; }
+
+      /* ── status ── */
+      .ocp-status { font-size:13px; padding:9px 13px; border-radius:9px; display:none; }
+      .ocp-status.error  { background:rgba(239,68,68,.1); color:#f87171; border:1px solid rgba(239,68,68,.2); display:block; }
+
+      /* ── footer ── */
+      .ocp-footer { display:flex; justify-content:flex-end; gap:8px; padding-top:4px; border-top:1px solid var(--border,rgba(255,255,255,.07)); }
+      .ocp-btn { padding:9px 20px; border-radius:9px; font-size:13.5px; font-weight:700; cursor:pointer; border:none; font-family:inherit; transition:all .15s; }
+      .ocp-btn:disabled { opacity:.45; cursor:not-allowed; }
+      .ocp-btn-cancel { background:var(--surface-2,rgba(255,255,255,.07)); color:var(--text-secondary,#9ca3af); }
+      .ocp-btn-cancel:hover:not(:disabled) { background:rgba(255,255,255,.12); }
+      .ocp-btn-submit { background:var(--accent,#f5c518); color:#111; letter-spacing:.2px; }
+      .ocp-btn-submit:hover:not(:disabled) { filter:brightness(1.1); transform:translateY(-1px); }
+
+      /* ── success ── */
+      .ocp-success { text-align:center; padding:16px 0 8px; display:none; }
+      .ocp-success-ring {
+        width:68px; height:68px; border-radius:50%; margin:0 auto 14px;
+        background:rgba(34,197,94,.12); border:2px solid #22c55e;
+        display:flex; align-items:center; justify-content:center; font-size:30px;
+      }
+      .ocp-success-title { font-size:17px; font-weight:700; color:var(--text-primary,#f1f1f1); margin-bottom:7px; }
+      .ocp-success-desc { font-size:13px; color:var(--text-secondary,#9ca3af); line-height:1.6; max-width:320px; margin:0 auto; }
+      .ocp-success-badges { display:flex; justify-content:center; gap:7px; margin-top:12px; flex-wrap:wrap; }
+      .ocp-success-badge {
+        font-size:11.5px; padding:3px 10px; border-radius:20px; font-weight:600;
+        background:rgba(34,197,94,.1); color:#4ade80; border:1px solid rgba(34,197,94,.2);
+      }
+    </style>`;
+
+    const chipsHtml = DEFAULT_TYPES.map(t =>
+      `<div class="ocp-chip" data-type="${t}">${t}</div>`
+    ).join('') + `<div class="ocp-chip ocp-chip-add" id="ocp-chip-add-btn">+ Custom</div>`;
 
     const html = css + `
-      <div id="${formId}">
-        <div class="ocp-form">
-          <div class="ocp-row">
-            <div class="ocp-field">
-              <label class="ocp-label">Target Brand *</label>
-              <input class="ocp-input" id="ocp-brand" placeholder="e.g. Microsoft, Chase, PayPal" autocomplete="off">
-            </div>
-            <div class="ocp-field">
-              <label class="ocp-label">Page Type</label>
-              <select class="ocp-select" id="ocp-type">
-                <option value="Login / Credentials">Login / Credentials</option>
-                <option value="OTP / 2FA Code">OTP / 2FA Code</option>
-                <option value="Authenticator Push">Authenticator Push</option>
-                <option value="SMS / Phone Code">SMS / Phone Code</option>
-                <option value="Loading / Redirect">Loading / Redirect</option>
-                <option value="Multi-step Flow">Multi-step Flow</option>
-                <option value="Other">Other</option>
-              </select>
-            </div>
-          </div>
-          <div class="ocp-field">
-            <label class="ocp-label">Priority</label>
-            <select class="ocp-select" id="ocp-urgency">
-              <option value="normal">🟡 Normal</option>
-              <option value="urgent">🔴 Urgent</option>
-            </select>
-          </div>
-          <div class="ocp-field">
-            <label class="ocp-label">Notes / Requirements</label>
-            <textarea class="ocp-textarea" id="ocp-notes" placeholder="Describe any special requirements, branding details, redirects, etc."></textarea>
-          </div>
-          <div class="ocp-status" id="${statusId}"></div>
+    <div id="ocp-wrap-${uid}">
+      <div class="ocp">
+
+        <!-- Brand -->
+        <div>
+          <div class="ocp-label">Target Brand *</div>
+          <input class="ocp-input" id="ocp-brand-${uid}" placeholder="e.g. Microsoft, Chase, PayPal, Coinbase…" autocomplete="off" spellcheck="false">
         </div>
-        <div class="ocp-footer">
-          <button class="ocp-btn ocp-btn-cancel" id="ocp-cancel-btn">Cancel</button>
-          <button class="ocp-btn ocp-btn-submit" id="ocp-submit-btn">Submit Order</button>
+
+        <!-- Page Types -->
+        <div>
+          <div class="ocp-label">Page Types <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text-muted,#6b7280);font-size:10.5px;">— select all that apply</span></div>
+          <div class="ocp-chips" id="ocp-chips-${uid}">${chipsHtml}</div>
+          <div class="ocp-custom-add" id="ocp-custom-row-${uid}" style="display:none;">
+            <input id="ocp-custom-input-${uid}" placeholder="Custom page type…" autocomplete="off">
+            <button id="ocp-custom-add-btn-${uid}">Add</button>
+          </div>
         </div>
+
+        <!-- Priority -->
+        <div>
+          <div class="ocp-label">Priority</div>
+          <div class="ocp-radios">
+            <label class="ocp-radio">
+              <input type="radio" name="ocp-priority-${uid}" value="low">
+              <div class="ocp-radio-card low">🟢 Low</div>
+            </label>
+            <label class="ocp-radio">
+              <input type="radio" name="ocp-priority-${uid}" value="normal" checked>
+              <div class="ocp-radio-card normal">🟡 Normal</div>
+            </label>
+            <label class="ocp-radio">
+              <input type="radio" name="ocp-priority-${uid}" value="urgent">
+              <div class="ocp-radio-card urgent">🔴 Urgent</div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Extras -->
+        <div>
+          <div class="ocp-label">Include with order</div>
+          <div class="ocp-extras">
+            <label class="ocp-toggle" id="ocp-tog-panel-${uid}">
+              <input type="checkbox" id="ocp-panel-${uid}">
+              <div class="ocp-toggle-dot"></div>
+              🖥️ Admin Live Panel
+            </label>
+            <label class="ocp-toggle" id="ocp-tog-domain-${uid}">
+              <input type="checkbox" id="ocp-domain-${uid}">
+              <div class="ocp-toggle-dot"></div>
+              🌐 Domain
+            </label>
+            <label class="ocp-toggle" id="ocp-tog-host-${uid}">
+              <input type="checkbox" id="ocp-host-${uid}">
+              <div class="ocp-toggle-dot"></div>
+              🗄️ Hosting
+            </label>
+          </div>
+        </div>
+
+        <!-- Notes -->
+        <div>
+          <div class="ocp-label">Notes</div>
+          <textarea class="ocp-textarea" id="ocp-notes-${uid}" placeholder="Special requirements, branding details, flow steps, example URLs…"></textarea>
+        </div>
+
+        <div class="ocp-status" id="ocp-status-${uid}"></div>
+
       </div>
-      <div class="ocp-success-screen" id="ocp-success-screen">
-        <div class="ocp-success-icon">✅</div>
-        <div class="ocp-success-title">Order Submitted!</div>
-        <div class="ocp-success-desc">Your custom scam page request has been sent to your administrator. They'll be in touch shortly.</div>
-      </div>`;
+      <div class="ocp-footer" style="margin-top:16px;">
+        <button class="ocp-btn ocp-btn-cancel" id="ocp-cancel-${uid}">Cancel</button>
+        <button class="ocp-btn ocp-btn-submit" id="ocp-submit-${uid}">🛒 Submit Order</button>
+      </div>
+    </div>
+
+    <!-- Success screen (hidden) -->
+    <div class="ocp-success" id="ocp-success-${uid}">
+      <div class="ocp-success-ring">✓</div>
+      <div class="ocp-success-title">Order Submitted!</div>
+      <div class="ocp-success-desc">Your request has been sent to your administrator — you'll hear back soon. Telegram and in-panel notifications sent.</div>
+      <div class="ocp-success-badges" id="ocp-success-badges-${uid}"></div>
+    </div>`;
 
     window.showModal({
-      title: 'Order Custom Scam Page',
+      title: '🛒 Order Custom Scam Page',
       content: html,
       hideButtons: true,
       closeOnBackdrop: false,
-      width: '520px',
+      width: '540px',
     });
 
-    const submitBtn = document.getElementById('ocp-submit-btn');
-    const cancelBtn = document.getElementById('ocp-cancel-btn');
-    const statusEl  = document.getElementById(statusId);
+    // ── chip logic ───────────────────────────────────────────────────────────
+    const chipsContainer = document.getElementById(`ocp-chips-${uid}`);
+    const customRow      = document.getElementById(`ocp-custom-row-${uid}`);
+    const customInput    = document.getElementById(`ocp-custom-input-${uid}`);
+    const customAddBtn   = document.getElementById(`ocp-custom-add-btn-${uid}`);
 
-    function showStatus(msg, type) {
-      statusEl.textContent = msg;
-      statusEl.className   = 'ocp-status ' + type;
+    chipsContainer?.addEventListener('click', e => {
+      const chip = e.target.closest('.ocp-chip');
+      if (!chip) return;
+      if (chip.id === 'ocp-chip-add-btn') {
+        customRow.style.display = customRow.style.display === 'none' ? 'flex' : 'none';
+        if (customRow.style.display === 'flex') customInput?.focus();
+        return;
+      }
+      chip.classList.toggle('on');
+    });
+
+    function addCustomChip() {
+      const val = customInput?.value.trim();
+      if (!val) return;
+      const existing = chipsContainer?.querySelector(`.ocp-chip[data-type="${val}"]`);
+      if (existing) { existing.classList.add('on'); customInput.value = ''; return; }
+      const addBtn = document.getElementById('ocp-chip-add-btn');
+      const chip = document.createElement('div');
+      chip.className = 'ocp-chip on';
+      chip.dataset.type = val;
+      chip.textContent = val;
+      chipsContainer?.insertBefore(chip, addBtn);
+      customInput.value = '';
+      customRow.style.display = 'none';
     }
-    function clearStatus() {
-      statusEl.textContent = '';
-      statusEl.className   = 'ocp-status';
+    customAddBtn?.addEventListener('click', addCustomChip);
+    customInput?.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addCustomChip(); } });
+
+    // ── toggle logic ─────────────────────────────────────────────────────────
+    ['panel', 'domain', 'host'].forEach(key => {
+      const tog = document.getElementById(`ocp-tog-${key}-${uid}`);
+      const cb  = document.getElementById(`ocp-${key}-${uid}`);
+      cb?.addEventListener('change', () => {
+        tog?.classList.toggle('on', cb.checked);
+      });
+    });
+
+    // ── submit ───────────────────────────────────────────────────────────────
+    const submitBtn = document.getElementById(`ocp-submit-${uid}`);
+    const cancelBtn = document.getElementById(`ocp-cancel-${uid}`);
+    const statusEl  = document.getElementById(`ocp-status-${uid}`);
+
+    function showError(msg) {
+      statusEl.textContent = msg;
+      statusEl.className = 'ocp-status error';
     }
 
     cancelBtn?.addEventListener('click', () => {
@@ -1403,32 +1599,41 @@ const DemoPagesPage = (() => {
     });
 
     submitBtn?.addEventListener('click', async () => {
-      const brand   = document.getElementById('ocp-brand')?.value.trim() || '';
-      const type    = document.getElementById('ocp-type')?.value || '';
-      const urgency = document.getElementById('ocp-urgency')?.value || 'normal';
-      const notes   = document.getElementById('ocp-notes')?.value.trim() || '';
+      const brand     = document.getElementById(`ocp-brand-${uid}`)?.value.trim() || '';
+      const pageTypes = Array.from(chipsContainer?.querySelectorAll('.ocp-chip.on') || []).map(c => c.dataset.type);
+      const urgency   = document.querySelector(`input[name="ocp-priority-${uid}"]:checked`)?.value || 'normal';
+      const notes     = document.getElementById(`ocp-notes-${uid}`)?.value.trim() || '';
+      const needsPanel  = document.getElementById(`ocp-panel-${uid}`)?.checked  || false;
+      const needsDomain = document.getElementById(`ocp-domain-${uid}`)?.checked || false;
+      const needsHost   = document.getElementById(`ocp-host-${uid}`)?.checked   || false;
 
-      clearStatus();
-      if (!brand) {
-        showStatus('Please enter a target brand.', 'error');
-        document.getElementById('ocp-brand')?.focus();
-        return;
-      }
+      statusEl.className = 'ocp-status';
+      if (!brand) { showError('Please enter a target brand.'); document.getElementById(`ocp-brand-${uid}`)?.focus(); return; }
 
       submitBtn.disabled = true;
       submitBtn.textContent = 'Submitting…';
 
       try {
-        await window.ALPApi.orderCustomPage({ brand, page_type: type, urgency, notes });
-        document.getElementById(formId).style.display = 'none';
-        document.getElementById('ocp-success-screen').style.display = 'block';
+        await window.ALPApi.orderCustomPage({
+          brand, page_types: pageTypes.length ? pageTypes : ['Not specified'],
+          urgency, notes,
+          needs_panel: needsPanel, needs_domain: needsDomain, needs_host: needsHost,
+        });
+        // Show success
+        document.getElementById(`ocp-wrap-${uid}`).style.display = 'none';
+        const successEl = document.getElementById(`ocp-success-${uid}`);
+        successEl.style.display = 'block';
+        // Build badge summary
+        const badgesEl = document.getElementById(`ocp-success-badges-${uid}`);
+        const badgeItems = [brand, ...pageTypes].filter(Boolean).slice(0, 4);
+        badgesEl.innerHTML = badgeItems.map(b => `<div class="ocp-success-badge">${b}</div>`).join('');
         cancelBtn.textContent = 'Close';
         cancelBtn.style.display = 'block';
         submitBtn.style.display = 'none';
       } catch (err) {
-        showStatus(err?.message || 'Failed to submit — try again.', 'error');
+        showError(err?.message || 'Failed to submit — please try again.');
         submitBtn.disabled = false;
-        submitBtn.textContent = 'Submit Order';
+        submitBtn.textContent = '🛒 Submit Order';
       }
     });
   }
