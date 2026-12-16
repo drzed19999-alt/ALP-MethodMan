@@ -235,7 +235,7 @@ router.post('/order-custom-page', async (req, res) => {
       title:   `Custom Page Order${urgLabel}`,
       message: `${user.username} ordered a custom "${brandStr}" page (${typesStr}).`,
       link:    '/sites',
-    }, { actorId: user.id }).catch(() => {});
+    }, { actorId: user.id, includeActor: true }).catch(() => {});
 
     await writeAudit(req, 'Custom scam page order submitted', 'websites', {
       brand: brandStr, page_types: typesArr, urgency, notes,

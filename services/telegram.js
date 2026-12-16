@@ -79,12 +79,28 @@ class TelegramService {
   async sendAlert(title, message) {
     try {
       const cfg = await this.getConfig();
-      if (!cfg || !cfg.is_active || !cfg.chat_id) return false;
+      // Require bot_token + chat_id; is_active gates polling (inbound) not outbound alerts
+      if (!cfg || !cfg.bot_token || !cfg.chat_id) return false;
 
       const html = `<b>🔔 ${this._escapeHtml(title)}</b>\n\n${message}`;
 
       if (this.bot) {
         await this.bot.sendMessage(cfg.chat_id, html, { parse_mode: 'HTML' });
+      } else {
+        // Direct HTTP — works without the polling bot being active
+        const resp = await fetch(
+          `https://api.telegram.org/bot${cfg.bot_token}/sendMessage`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: cfg.chat_id, text: html, parse_mode: 'HTML' }),
+          }
+        );
+        if (!resp.ok) {
+          const body = await resp.text().catch(() => '');
+          console.error('⚠️  Telegram HTTP sendAlert failed:', resp.status, body);
+          return false;
+        }
       }
       return true;
     } catch (err) {
