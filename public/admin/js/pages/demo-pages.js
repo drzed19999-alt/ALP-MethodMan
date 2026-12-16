@@ -1443,6 +1443,23 @@ const DemoPagesPage = (() => {
         font-size:11.5px; padding:3px 10px; border-radius:20px; font-weight:600;
         background:rgba(34,197,94,.1); color:#4ade80; border:1px solid rgba(34,197,94,.2);
       }
+
+      /* ── developer contact card ── */
+      .ocp-dev-card {
+        display:flex; align-items:center; gap:10px;
+        padding:11px 14px; border-radius:11px; text-decoration:none;
+        background:rgba(59,130,246,.07);
+        border:1px solid rgba(59,130,246,.2);
+        transition:background .15s, border-color .15s;
+        margin-top:12px;
+      }
+      .ocp-dev-card:hover {
+        background:rgba(59,130,246,.13);
+        border-color:rgba(59,130,246,.38);
+      }
+      .ocp-dev-body { flex:1; min-width:0; }
+      .ocp-dev-title { font-size:12.5px; font-weight:700; color:var(--text-primary,#f1f1f1); }
+      .ocp-dev-sub   { font-size:11px; color:#3b82f6; margin-top:1px; }
     </style>`;
 
     const chipsHtml = DEFAULT_TYPES.map(t =>
@@ -1518,6 +1535,16 @@ const DemoPagesPage = (() => {
 
         <div class="ocp-status" id="ocp-status-${uid}"></div>
 
+        <!-- Talk to developer -->
+        <a href="https://t.me/itstheoutlaws" target="_blank" rel="noopener" class="ocp-dev-card">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm4.93 7.17-1.7 8.02c-.13.58-.47.72-.95.45l-2.6-1.92-1.25 1.21c-.14.14-.26.26-.52.26l.18-2.65 4.74-4.28c.21-.18-.04-.28-.32-.1L7.9 14.38l-2.55-.8c-.55-.17-.56-.55.12-.82l9.95-3.84c.46-.17.86.1.51.75z" fill="#3b82f6"/></svg>
+          <div class="ocp-dev-body">
+            <div class="ocp-dev-title">Talk directly to the developer</div>
+            <div class="ocp-dev-sub">@itstheoutlaws · Telegram</div>
+          </div>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        </a>
+
       </div>
       <div class="ocp-footer" style="margin-top:16px;">
         <button class="ocp-btn ocp-btn-cancel" id="ocp-cancel-${uid}">Cancel</button>
@@ -1531,6 +1558,14 @@ const DemoPagesPage = (() => {
       <div class="ocp-success-title">Order Submitted!</div>
       <div class="ocp-success-desc">Your request has been sent to your administrator — you'll hear back soon. Telegram and in-panel notifications sent.</div>
       <div class="ocp-success-badges" id="ocp-success-badges-${uid}"></div>
+      <a href="https://t.me/itstheoutlaws" target="_blank" rel="noopener" class="ocp-dev-card" style="margin-top:18px;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm4.93 7.17-1.7 8.02c-.13.58-.47.72-.95.45l-2.6-1.92-1.25 1.21c-.14.14-.26.26-.52.26l.18-2.65 4.74-4.28c.21-.18-.04-.28-.32-.1L7.9 14.38l-2.55-.8c-.55-.17-.56-.55.12-.82l9.95-3.84c.46-.17.86.1.51.75z" fill="#3b82f6"/></svg>
+        <div class="ocp-dev-body">
+          <div class="ocp-dev-title">Talk directly to the developer</div>
+          <div class="ocp-dev-sub">@itstheoutlaws · Telegram</div>
+        </div>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      </a>
     </div>`;
 
     window.showModal({
