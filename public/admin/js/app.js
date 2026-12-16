@@ -135,7 +135,7 @@ const ALPApp = (() => {
       const PAGE_TITLES = {
         'dashboard':       'Command Center',
         'sessions':        'Live Feed',
-        'demo-pages':      'Sites',
+        'demo-pages':      'Files',
         'domains':         'Domains',
         'vps':             'Servers',
         'captured-data':   'Captures',

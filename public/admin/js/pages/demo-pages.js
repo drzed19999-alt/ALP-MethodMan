@@ -46,7 +46,7 @@ const DemoPagesPage = (() => {
         <div class="dp-top-tab-bar">
           <button class="dp-top-tab dp-top-tab--active" data-top-tab="sites">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-            Sites
+            Files
           </button>
           <button class="dp-top-tab" data-top-tab="email-logos">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M22 7l-10 7L2 7"/></svg>
@@ -935,6 +935,64 @@ const DemoPagesPage = (() => {
         </div>
       </div>
 
+      <!-- Status & Activity -->
+      <div class="dp-st-card">
+        <div class="dp-st-card-hd">
+          <div class="dp-st-card-icon" style="background:rgba(16,185,129,.12);color:#34d399;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          </div>
+          <div style="flex:1;">
+            <div class="dp-st-card-title">Status &amp; Activity</div>
+            <div class="dp-st-card-desc">Live tracking toggle and session counters</div>
+          </div>
+          <div class="dp-st-tg-status">
+            <span style="font-size:11px;color:var(--text-secondary);">${site.is_active ? 'Active' : 'Inactive'}</span>
+            <label class="dp-st-tog">
+              <input type="checkbox" id="dp-st-active" ${site.is_active ? 'checked' : ''}>
+              <span class="dp-st-tog-track"></span>
+            </label>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;">
+          ${[
+            ['🟢', 'Live',    site.active_sessions  || 0, '#34d399'],
+            ['📊', 'Sessions', site.total_sessions   || 0, 'var(--accent-primary)'],
+            ['👁',  'Today',  site.page_views_today  || 0, '#f59e0b'],
+          ].map(([ico, label, val, color]) => `
+            <div style="background:var(--bg-tertiary);border:1px solid var(--border-subtle);border-radius:10px;padding:12px;text-align:center;">
+              <div style="font-size:20px;font-weight:800;color:${color};">${val}</div>
+              <div style="font-size:10px;font-weight:600;color:var(--text-muted);margin-top:3px;text-transform:uppercase;letter-spacing:.5px;">${ico} ${label}</div>
+            </div>`).join('')}
+        </div>
+      </div>
+
+      <!-- Deployment -->
+      <div class="dp-st-card">
+        <div class="dp-st-card-hd">
+          <div class="dp-st-card-icon" style="background:rgba(20,184,166,.12);color:#2dd4bf;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><circle cx="6" cy="6" r="1" fill="#2dd4bf"/><circle cx="6" cy="18" r="1" fill="#2dd4bf"/></svg>
+          </div>
+          <div>
+            <div class="dp-st-card-title">Deployment</div>
+            <div class="dp-st-card-desc">${site.vps_host ? `Hosted on <code style="font-size:11px;color:#2dd4bf;">${esc(site.vps_host)}</code>` : 'No VPS configured — click Host to set up'}</div>
+          </div>
+        </div>
+        <div class="dp-st-footer" style="margin-top:0;padding-top:0;border-top:none;flex-wrap:wrap;gap:8px;">
+          <button id="dp-st-code-btn" class="dp-st-btn dp-st-btn-ghost">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            Tracking Code
+          </button>
+          <button id="dp-st-host-btn" class="dp-st-btn dp-st-btn-ghost" style="border-color:rgba(45,212,191,.25);color:#2dd4bf;background:rgba(45,212,191,.07);">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s5-6 10-6 10 6 10 6-5 6-10 6-10-6-10-6z"/></svg>
+            Host on VPS
+          </button>
+          ${site.vps_host ? `<button id="dp-st-redeploy-btn" class="dp-st-btn dp-st-btn-ghost" style="border-color:rgba(99,102,241,.25);color:var(--accent-primary);background:rgba(99,102,241,.07);">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+            Redeploy
+          </button>` : ''}
+        </div>
+      </div>
+
       <!-- Telegram Bot -->
       <div class="dp-st-card">
         <div class="dp-st-card-hd">
@@ -1038,6 +1096,54 @@ const DemoPagesPage = (() => {
         </div>
       </div>
     `;
+
+    // Active toggle
+    document.getElementById('dp-st-active')?.addEventListener('change', async (e) => {
+      const is_active = e.target.checked ? 1 : 0;
+      try {
+        await window.ALPApi.updateWebsite(siteId, { is_active });
+        const idx = S().websites.findIndex(w => String(w.id) === String(siteId));
+        if (idx !== -1) S().websites[idx].is_active = is_active;
+        const lbl = e.target.closest('.dp-st-tg-status')?.querySelector('span');
+        if (lbl) lbl.textContent = is_active ? 'Active' : 'Inactive';
+        window.showToast(is_active ? 'Site activated' : 'Site deactivated', 'success');
+        renderSiteCards();
+      } catch (err) { e.target.checked = !e.target.checked; window.showToast('Failed: ' + err.message, 'error'); }
+    });
+
+    // Tracking code modal
+    document.getElementById('dp-st-code-btn')?.addEventListener('click', () => {
+      const scriptUrl = `${window.location.origin}/tracker.js`;
+      const snippet = `<script src="${scriptUrl}" data-api-key="${esc(apiKey)}"></script>`;
+      window.showModal({
+        title: `🌐 Tracking Code — ${esc(site.name)}`,
+        width: '560px',
+        content: `
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <p style="color:var(--text-secondary);font-size:13px;line-height:1.5;margin:0;">Paste this at the end of the <code>&lt;head&gt;</code> or <code>&lt;body&gt;</code> tag of your HTML pages.</p>
+            <div style="position:relative;">
+              <pre style="margin:0;padding:14px 72px 14px 16px;background:var(--bg-tertiary);border:1px solid var(--border-primary);border-radius:10px;font-family:var(--font-mono);font-size:12px;color:var(--accent-primary);overflow-x:auto;white-space:pre-wrap;word-break:break-all;" id="dp-st-snippet-text">${esc(snippet)}</pre>
+              <button class="dp-st-btn dp-st-btn-ghost" onclick="window.copyToClipboard(document.getElementById('dp-st-snippet-text').textContent,'Snippet copied!');" style="position:absolute;top:8px;right:8px;height:28px;padding:0 12px;font-size:11px;">Copy</button>
+            </div>
+            <div style="background:color-mix(in srgb, var(--accent-primary) 7%, transparent);border:1px solid color-mix(in srgb, var(--accent-primary) 20%, transparent);border-radius:10px;padding:12px 14px;font-size:11px;color:var(--text-secondary);">
+              <strong style="color:var(--accent-primary);">Note:</strong> For scam pages uploaded to this panel the tracking code is auto-injected — you don't need to embed it manually.
+            </div>
+          </div>`,
+        confirmText: 'Done', hideCancel: true,
+      });
+    });
+
+    // Host on VPS
+    document.getElementById('dp-st-host-btn')?.addEventListener('click', () => {
+      if (window.WebsiteDeployWizard) window.WebsiteDeployWizard.open(site);
+      else window.showToast('Deploy wizard not loaded — refresh page', 'error');
+    });
+
+    // Redeploy
+    document.getElementById('dp-st-redeploy-btn')?.addEventListener('click', () => {
+      if (window.WebsiteDeployWizard) window.WebsiteDeployWizard.quickDeploy(site);
+      else window.showToast('Deploy wizard not loaded — refresh page', 'error');
+    });
 
     // Wire color sync
     const colInput = document.getElementById('dp-st-color');
