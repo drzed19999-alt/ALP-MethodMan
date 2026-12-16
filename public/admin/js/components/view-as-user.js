@@ -4,44 +4,135 @@
  * God-only. Non-god users never see the trigger button; even if they did,
  * the server ignores X-As-User from anyone who isn't god.
  *
+ * Data impersonation  — every API call carries X-As-User so the server scopes
+ * all query results to that user's ownership.
+ *
+ * UI impersonation    — window.ALPAuth's isGod/isSuperAdmin/canAccess/canAct/
+ * getUser are patched on page load so the sidebar and all page-level
+ * permission guards render exactly what the target user would see.
+ *
  * Storage:
  *   localStorage.alp_as_user       — target user id, or unset
- *   localStorage.alp_as_user_name  — cached username (for the banner label)
- *
- * The header (api.js) reads alp_as_user on every request and forwards it as
- * X-As-User. Clearing the localStorage keys returns god to unrestricted view.
+ *   localStorage.alp_as_user_name  — cached username (banner label + sidebar pill)
+ *   localStorage.alp_as_user_role  — target user's role string
+ *   localStorage.alp_as_user_perms — target user's permissions JSON
  */
 (function () {
   'use strict';
 
-  const KEY_ID   = 'alp_as_user';
-  const KEY_NAME = 'alp_as_user_name';
+  const KEY_ID    = 'alp_as_user';
+  const KEY_NAME  = 'alp_as_user_name';
+  const KEY_ROLE  = 'alp_as_user_role';
+  const KEY_PERMS = 'alp_as_user_perms';
 
-  function isGod() {
-    return !!(window.ALPAuth && window.ALPAuth.isGod && window.ALPAuth.isGod());
+  function isGodReal() {
+    return !!(window.ALPAuth && window.ALPAuth._isGodReal
+      ? window.ALPAuth._isGodReal()
+      : window.ALPAuth && window.ALPAuth.isGod && window.ALPAuth.isGod());
   }
 
   function getCurrent() {
     const id = localStorage.getItem(KEY_ID);
     if (!id) return null;
-    return { id, name: localStorage.getItem(KEY_NAME) || `user #${id}` };
+    return {
+      id,
+      name:  localStorage.getItem(KEY_NAME)  || `user #${id}`,
+      role:  localStorage.getItem(KEY_ROLE)  || 'admin',
+      perms: (() => { try { return JSON.parse(localStorage.getItem(KEY_PERMS) || '{}'); } catch { return {}; } })(),
+    };
   }
 
-  function set(userId, userName) {
+  function set(userId, userName, userRole, userPerms) {
     if (!userId) { clear(); return; }
-    localStorage.setItem(KEY_ID, String(userId));
-    localStorage.setItem(KEY_NAME, String(userName || `user #${userId}`));
+    localStorage.setItem(KEY_ID,    String(userId));
+    localStorage.setItem(KEY_NAME,  String(userName  || `user #${userId}`));
+    localStorage.setItem(KEY_ROLE,  String(userRole  || 'admin'));
+    localStorage.setItem(KEY_PERMS, typeof userPerms === 'string'
+      ? userPerms
+      : JSON.stringify(userPerms || {}));
     renderBanner();
-    // Full reload — every open page's data is cached against the previous
-    // scope and must re-fetch. Reload guarantees no stale rows leak through.
     setTimeout(() => window.location.reload(), 50);
   }
 
   function clear() {
     localStorage.removeItem(KEY_ID);
     localStorage.removeItem(KEY_NAME);
+    localStorage.removeItem(KEY_ROLE);
+    localStorage.removeItem(KEY_PERMS);
     renderBanner();
     setTimeout(() => window.location.reload(), 50);
+  }
+
+  // ── UI impersonation — patch window.ALPAuth ───────────────────────────────
+  // Called once on page load (before page modules render). Wraps the real
+  // auth methods with impersonated-user versions so the sidebar, action guards,
+  // and all canAct/canAccess checks reflect the target user's role + perms.
+  function patchALPAuth() {
+    const cur = getCurrent();
+    if (!cur || !window.ALPAuth) return; // nothing to patch
+
+    const { role, perms, name } = cur;
+    const auth = window.ALPAuth;
+
+    // Keep a reference to the real god-check so the banner/picker can still
+    // verify the real user is god without hitting the patched version.
+    if (!auth._isGodReal) auth._isGodReal = auth.isGod.bind(auth);
+
+    // Patch isGod — impersonating god-as-god makes no sense; always false.
+    auth.isGod = () => false;
+
+    // isSuperAdmin — reflect target user's role
+    auth.isSuperAdmin = () => (role === 'super_admin' || role === 'god');
+
+    // canAccess — target user's page permissions
+    auth.canAccess = (page) => {
+      if (role === 'god') return true;
+      const pages = (perms && perms.pages) || {};
+      return pages[page] !== false;
+    };
+
+    // canAct — target user's action permissions
+    auth.canAct = (page, action) => {
+      if (role === 'god') return true;
+      const pages = (perms && perms.pages) || {};
+      if (pages[page] === false) return false;
+      const actions = (perms.actions && perms.actions[page]) || {};
+      return actions[action] !== false;
+    };
+
+    // getUser — return a merged object: god's id/email/avatar but with the
+    // impersonated role, permissions, and username so the sidebar pill and
+    // any role-based UI matches what the target user would see.
+    if (auth.getUser) {
+      const realUser = auth.getUser();
+      auth.getUser = () => ({
+        ...(realUser || {}),
+        username:    name,
+        role,
+        permissions: perms,
+      });
+    }
+
+    // Trigger sidebar re-render and page permission re-checks once the DOM
+    // is ready.  If DOM is already ready (readyState !== 'loading') fire now.
+    function applyToUI() {
+      const sidebarInner = document.querySelector('#sidebar .sidebar-inner');
+      if (sidebarInner && window.ALPSidebar) {
+        sidebarInner.innerHTML = window.ALPSidebar.renderSidebar();
+        window.ALPSidebar.initSidebar?.();
+        const currentPage = location.hash.replace(/^#\/?/, '').split('/')[0];
+        window.ALPSidebar.updateActiveNav?.(currentPage);
+      }
+      document.dispatchEvent(new CustomEvent('alp:permissions-applied'));
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', applyToUI, { once: true });
+    } else {
+      // Slight defer so page modules that listen to DOMContentLoaded have had
+      // a chance to register their alp:permissions-applied handlers first.
+      setTimeout(applyToUI, 0);
+    }
   }
 
   let _bannerRo = null;
@@ -70,6 +161,11 @@
         box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
       }
       .alp-view-as-banner * { color: #ffffff !important; }
+      .alp-view-as-banner-role {
+        opacity: .75; font-size: 11px; font-weight: 500;
+        background: rgba(255,255,255,.18); border-radius: 20px;
+        padding: 2px 8px; margin-left: 2px;
+      }
       .alp-view-as-exit {
         margin-left: 4px;
         background: rgba(255, 255, 255, 0.22);
@@ -153,7 +249,7 @@
     _injectCss();
     let bar = document.getElementById('alp-view-as-banner');
     const cur = getCurrent();
-    if (!cur || !isGod()) {
+    if (!cur || !isGodReal()) {
       if (_bannerRo) { _bannerRo.disconnect(); _bannerRo = null; }
       if (bar) bar.remove();
       document.documentElement.style.setProperty('--banner-offset', '0px');
@@ -165,8 +261,10 @@
       bar.id = 'alp-view-as-banner';
       bar.className = 'alp-view-as-banner';
       bar.innerHTML = `
-        <span style="opacity:.92;">👁 Viewing as</span>
+        <span style="opacity:.85;">👁 Viewing as</span>
         <strong id="alp-view-as-name" style="text-decoration:underline;"></strong>
+        <span class="alp-view-as-banner-role" id="alp-view-as-role-pill"></span>
+        <span style="opacity:.65;font-size:11px;">— UI &amp; data scoped to this user</span>
         <button type="button" id="alp-view-as-exit" class="alp-view-as-exit">Exit</button>
       `;
       document.body.appendChild(bar);
@@ -179,12 +277,14 @@
       }
     }
     bar.querySelector('#alp-view-as-name').textContent = cur.name;
+    const rolePill = bar.querySelector('#alp-view-as-role-pill');
+    if (rolePill) rolePill.textContent = cur.role;
     document.documentElement.style.setProperty('--banner-offset', `${bar.offsetHeight || 36}px`);
   }
 
   // ── Picker modal ──────────────────────────────────────────────────────────
   async function openPicker() {
-    if (!isGod()) return;
+    if (!isGodReal()) return;
     _injectCss();
     let users = [];
     try {
@@ -213,7 +313,7 @@
         </div>
         <div id="alp-view-as-list" style="overflow-y:auto;padding:8px;flex:1;min-height:0;"></div>
         <div class="alp-view-as-foot">
-          <span>Filters data to only that user's view.</span>
+          <span>UI + data fully scoped to that user.</span>
           <button type="button" id="alp-view-as-reset" class="alp-view-as-reset">Reset (see all)</button>
         </div>
       </div>
@@ -235,11 +335,16 @@
         .filter(u => !q || (u.username || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q))
         .map(u => {
           const roleBadge = { super_admin: '⭐', admin: '🛡', viewer: '👁' }[u.role] || '';
-          const uname = _esc(u.username || `user #${u.id}`);
-          const email = _esc(u.email || '');
-          const role  = _esc(u.role || '');
+          const uname   = _esc(u.username || `user #${u.id}`);
+          const email   = _esc(u.email || '');
+          const role    = _esc(u.role || '');
+          const permsJson = _esc(JSON.stringify(u.permissions || {}));
           return `
-            <button type="button" class="alp-view-as-row" data-uid="${_esc(u.id)}" data-uname="${uname}">
+            <button type="button" class="alp-view-as-row"
+              data-uid="${_esc(String(u.id))}"
+              data-uname="${uname}"
+              data-urole="${role}"
+              data-uperms="${permsJson}">
               <span class="alp-view-as-row-left">
                 <span style="flex-shrink:0;">${roleBadge}</span>
                 <span style="font-weight:600;flex-shrink:0;">${uname}</span>
@@ -261,7 +366,12 @@
       const btn = e.target.closest && e.target.closest('[data-uid]');
       if (btn) {
         closePicker();
-        set(btn.getAttribute('data-uid'), btn.getAttribute('data-uname'));
+        set(
+          btn.getAttribute('data-uid'),
+          btn.getAttribute('data-uname'),
+          btn.getAttribute('data-urole'),
+          btn.getAttribute('data-uperms'),
+        );
       }
     });
     if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
@@ -269,12 +379,16 @@
     }
   }
 
-  // Render the banner on load whenever a value is present.
+  // ── Boot ─────────────────────────────────────────────────────────────────
+  // Patch ALPAuth synchronously now (window.ALPAuth is defined before this
+  // script runs), then render the banner.
+  patchALPAuth();
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', renderBanner);
   } else {
     renderBanner();
   }
 
-  window.ALPViewAsUser = { openPicker, set, clear, getCurrent, renderBanner, isGod };
+  window.ALPViewAsUser = { openPicker, set, clear, getCurrent, renderBanner, isGod: isGodReal };
 })();
