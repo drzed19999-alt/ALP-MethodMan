@@ -749,7 +749,7 @@ router.delete('/:id', requireGod, requireAction('demo-pages', 'delete'), async (
 });
 
 // ─── PATCH /:id/toggle ──────────────────────────────────────────────────────────
-router.patch('/:id/toggle', requireGod, requireAction('demo-pages', 'toggle'), requireWebsiteAccess('param:id'), async (req, res) => {
+router.patch('/:id/toggle', requireRole('super_admin'), requireAction('demo-pages', 'toggle'), requireWebsiteAccess('param:id'), async (req, res) => {
   try {
     const db = getAdapter();
     const websiteId = parseInt(req.params.id, 10);

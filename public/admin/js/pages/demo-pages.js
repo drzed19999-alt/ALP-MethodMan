@@ -947,8 +947,8 @@ const DemoPagesPage = (() => {
           </div>
           <div class="dp-st-tg-status">
             <span style="font-size:11px;color:var(--text-secondary);">${site.is_active ? 'Active' : 'Inactive'}</span>
-            <label class="dp-st-tog" ${isGod ? '' : 'title="God access required"'}>
-              <input type="checkbox" id="dp-st-active" ${site.is_active ? 'checked' : ''} ${isGod ? '' : 'disabled'}>
+            <label class="dp-st-tog">
+              <input type="checkbox" id="dp-st-active" ${site.is_active ? 'checked' : ''}>
               <span class="dp-st-tog-track"></span>
             </label>
           </div>

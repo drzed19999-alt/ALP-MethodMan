@@ -143,8 +143,8 @@ const SettingsWebsites = (() => {
 
             <!-- Active toggle row -->
             <div style="display:flex;align-items:center;gap:10px;">
-              <label class="toggle-switch" style="margin:0;${isGod ? '' : 'opacity:.5;pointer-events:none;'}">
-                <input type="checkbox" class="toggle-cb website-active-toggle" data-id="${w.id}" ${w.is_active ? 'checked' : ''} ${isGod ? '' : 'disabled'} />
+              <label class="toggle-switch" style="margin:0;">
+                <input type="checkbox" class="toggle-cb website-active-toggle" data-id="${w.id}" ${w.is_active ? 'checked' : ''} />
                 <span class="toggle-slider"></span>
               </label>
               <span class="website-status-text ${w.is_active ? 'active' : ''}">
