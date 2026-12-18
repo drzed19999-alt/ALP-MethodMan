@@ -883,13 +883,43 @@ try {
   console.log('ℹ️ TgBotManager not initialized:', err.message);
 }
 
-// --- Domain Monitor ---
-try {
-  const domainMonitor = require('./jobs/domainMonitor');
-  domainMonitor.start();
-} catch (err) {
-  console.log('ℹ️ Domain monitor not started:', err.message);
+// --- Hydrate Cloudflare & Hosting env vars from DB before background jobs ---
+async function hydrateHostingEnvFromDb() {
+  try {
+    const db = getAdapter();
+    const rows = await db.all(
+      `SELECT key, value FROM settings
+        WHERE key IN (
+          'cloudflare_token', 'cloudflare_email', 'cloudflare_account_id',
+          'vps_host', 'panel_domain', 'panel_vps_host', 'panel_port'
+        )`
+    );
+    const map = {};
+    for (const r of rows) map[r.key] = String(r.value || '').trim();
+    if (map.cloudflare_token)      process.env.CLOUDFLARE_API_TOKEN  = map.cloudflare_token;
+    if (map.cloudflare_email)      process.env.CLOUDFLARE_API_EMAIL  = map.cloudflare_email;
+    if (map.cloudflare_account_id) process.env.CLOUDFLARE_ACCOUNT_ID = map.cloudflare_account_id;
+    if (map.vps_host)              process.env.VPS_HOST              = map.vps_host;
+    if (map.panel_domain)          process.env.PANEL_DOMAIN          = map.panel_domain;
+    if (map.panel_vps_host)        process.env.PANEL_VPS_HOST        = map.panel_vps_host;
+    if (map.panel_port)            process.env.PANEL_PORT            = map.panel_port;
+    if (map.cloudflare_token) {
+      console.log('✅ Hydrated Cloudflare credentials from DB settings');
+    }
+  } catch (err) {
+    console.warn('ℹ️ Could not hydrate hosting env from DB:', err.message);
+  }
 }
+
+// --- Domain Monitor ---
+hydrateHostingEnvFromDb().finally(() => {
+  try {
+    const domainMonitor = require('./jobs/domainMonitor');
+    domainMonitor.start();
+  } catch (err) {
+    console.log('ℹ️ Domain monitor not started:', err.message);
+  }
+});
 
 // --- Hourly notification digest (collapses low-severity events per owner) ---
 try {

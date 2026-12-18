@@ -165,9 +165,18 @@ router.put('/', async (req, res) => {
 
     if (body.cloudflare) {
       const cf = body.cloudflare;
-      if (cf.token      && cf.token.trim())      updates.cloudflare_token      = cf.token.trim();
-      if (cf.email      !== undefined)            updates.cloudflare_email      = cf.email;
-      if (cf.account_id !== undefined)            updates.cloudflare_account_id = cf.account_id;
+      if (cf.token      && cf.token.trim()) {
+        updates.cloudflare_token                = cf.token.trim();
+        updates.deploy_env_CLOUDFLARE_API_TOKEN = cf.token.trim();
+      }
+      if (cf.email      !== undefined) {
+        updates.cloudflare_email                = cf.email;
+        updates.deploy_env_CLOUDFLARE_API_EMAIL = cf.email;
+      }
+      if (cf.account_id !== undefined) {
+        updates.cloudflare_account_id           = cf.account_id;
+        updates.deploy_env_CLOUDFLARE_ACCOUNT_ID = cf.account_id;
+      }
     }
 
     if (body.panel) {
@@ -187,10 +196,24 @@ router.put('/', async (req, res) => {
     for (const [key, value] of Object.entries(updates))
       await upsert(db, key, value);
 
+    // Clear legacy global-key env var when saving a new Cloudflare token so
+    // stale deploy_env_CLOUDFLARE_API_KEY never overrides the active token.
+    if (updates.cloudflare_token) {
+      await db.run(`DELETE FROM settings WHERE key = 'deploy_env_CLOUDFLARE_API_KEY'`).catch(() => {});
+    }
+
     // Patch process.env immediately so providers pick up new values without restart
-    if (updates.cloudflare_token)       process.env.CLOUDFLARE_API_TOKEN   = updates.cloudflare_token;
-    if (updates.cloudflare_email)       process.env.CLOUDFLARE_API_EMAIL   = updates.cloudflare_email;
-    if (updates.cloudflare_account_id)  process.env.CLOUDFLARE_ACCOUNT_ID  = updates.cloudflare_account_id;
+    if (updates.cloudflare_token)                 process.env.CLOUDFLARE_API_TOKEN   = updates.cloudflare_token;
+    if (updates.cloudflare_email !== undefined)   process.env.CLOUDFLARE_API_EMAIL   = updates.cloudflare_email;
+    if (updates.cloudflare_account_id !== undefined) process.env.CLOUDFLARE_ACCOUNT_ID = updates.cloudflare_account_id;
+    if (body.cloudflare && !updates.cloudflare_token) {
+      // Even when saving email/account_id without re-entering token, ensure
+      // process.env holds the persisted DB token rather than a stale .env value.
+      const existingTokenRow = await db.get(`SELECT value FROM settings WHERE key = 'cloudflare_token'`).catch(() => null);
+      if (existingTokenRow?.value && String(existingTokenRow.value).trim()) {
+        process.env.CLOUDFLARE_API_TOKEN = String(existingTokenRow.value).trim();
+      }
+    }
     if (updates.vps_host)               process.env.VPS_HOST               = updates.vps_host;
     if (updates.panel_domain)           process.env.PANEL_DOMAIN           = updates.panel_domain;
     if (updates.panel_vps_host)         process.env.PANEL_VPS_HOST         = updates.panel_vps_host;
@@ -199,8 +222,9 @@ router.put('/', async (req, res) => {
     // Audit log
     try {
       const safeUpdates = { ...updates };
-      if (safeUpdates.vps_panel_pass)   safeUpdates.vps_panel_pass   = '[redacted]';
-      if (safeUpdates.cloudflare_token) safeUpdates.cloudflare_token = '[redacted]';
+      if (safeUpdates.vps_panel_pass)                   safeUpdates.vps_panel_pass                   = '[redacted]';
+      if (safeUpdates.cloudflare_token)                 safeUpdates.cloudflare_token                 = '[redacted]';
+      if (safeUpdates.deploy_env_CLOUDFLARE_API_TOKEN)  safeUpdates.deploy_env_CLOUDFLARE_API_TOKEN  = '[redacted]';
       await writeAudit(req, 'Updated infrastructure config', 'settings', { keys: Object.keys(updates), values: safeUpdates });
     } catch {}
 
