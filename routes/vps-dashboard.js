@@ -1544,13 +1544,18 @@ function getLocalGitRepoDefault() {
 
 async function loadCloudflareAuth(db) {
   const rows = await db.all(
-    `SELECT key, value FROM settings WHERE key IN ('deploy_env_CLOUDFLARE_API_EMAIL','deploy_env_CLOUDFLARE_API_TOKEN','deploy_env_CLOUDFLARE_API_KEY')`
+    `SELECT key, value FROM settings
+      WHERE key IN (
+        'cloudflare_token', 'cloudflare_email',
+        'deploy_env_CLOUDFLARE_API_EMAIL', 'deploy_env_CLOUDFLARE_API_TOKEN', 'deploy_env_CLOUDFLARE_API_KEY'
+      )`
   );
-  const map = Object.fromEntries(rows.map(r => [r.key, r.value]));
-  const email = (map.deploy_env_CLOUDFLARE_API_EMAIL || process.env.CLOUDFLARE_API_EMAIL || '').trim();
-  const token = (map.deploy_env_CLOUDFLARE_API_TOKEN || map.deploy_env_CLOUDFLARE_API_KEY || process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_KEY || '').trim();
+  const map = Object.fromEntries(rows.map(r => [r.key, String(r.value || '').trim()]));
+  const email = (map.cloudflare_email || map.deploy_env_CLOUDFLARE_API_EMAIL || process.env.CLOUDFLARE_API_EMAIL || '').trim();
+  const token = (map.cloudflare_token || map.deploy_env_CLOUDFLARE_API_TOKEN || map.deploy_env_CLOUDFLARE_API_KEY || process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_KEY || '').trim();
   if (!token) return null;
-  const headers = email
+  const isGlobalKey = !!email && /^[a-f0-9]{37}$/i.test(token);
+  const headers = isGlobalKey
     ? { 'X-Auth-Email': email, 'X-Auth-Key': token, 'Content-Type': 'application/json' }
     : { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   return { email, token, headers };

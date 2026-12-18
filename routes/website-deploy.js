@@ -60,21 +60,29 @@ async function loadPanelDomain() {
 
 async function loadCloudflareCreds() {
   const db = getAdapter();
-  const [email, tokenRow, keyRow, acctRow] = await Promise.all([
-    db.get(`SELECT value FROM settings WHERE key = 'deploy_env_CLOUDFLARE_API_EMAIL'`),
-    db.get(`SELECT value FROM settings WHERE key = 'deploy_env_CLOUDFLARE_API_TOKEN'`),
-    db.get(`SELECT value FROM settings WHERE key = 'deploy_env_CLOUDFLARE_API_KEY'`),
-    db.get(`SELECT value FROM settings WHERE key = 'deploy_env_CLOUDFLARE_ACCOUNT_ID'`),
-  ]);
+  const rows = await db.all(
+    `SELECT key, value FROM settings
+      WHERE key IN (
+        'cloudflare_token', 'cloudflare_email', 'cloudflare_account_id',
+        'deploy_env_CLOUDFLARE_API_EMAIL', 'deploy_env_CLOUDFLARE_API_TOKEN',
+        'deploy_env_CLOUDFLARE_API_KEY', 'deploy_env_CLOUDFLARE_ACCOUNT_ID'
+      )`
+  );
+  const map = Object.fromEntries(rows.map(r => [r.key, String(r.value || '').trim()]));
   return {
-    email:    email?.value    || process.env.CLOUDFLARE_API_EMAIL,
-    token:    tokenRow?.value || keyRow?.value || process.env.CLOUDFLARE_API_TOKEN,
-    accountId: acctRow?.value || process.env.CLOUDFLARE_ACCOUNT_ID,
+    email:     map.cloudflare_email      || map.deploy_env_CLOUDFLARE_API_EMAIL || String(process.env.CLOUDFLARE_API_EMAIL || '').trim(),
+    token:     map.cloudflare_token      || map.deploy_env_CLOUDFLARE_API_TOKEN || map.deploy_env_CLOUDFLARE_API_KEY || String(process.env.CLOUDFLARE_API_TOKEN || '').trim(),
+    accountId: map.cloudflare_account_id || map.deploy_env_CLOUDFLARE_ACCOUNT_ID || String(process.env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
   };
 }
 
 function cfHeaders({ email, token }) {
-  return { 'X-Auth-Email': email, 'X-Auth-Key': token, 'Content-Type': 'application/json' };
+  const cleanToken = String(token || '').trim();
+  const cleanEmail = String(email || '').trim();
+  const isGlobalKey = !!cleanEmail && /^[a-f0-9]{37}$/i.test(cleanToken);
+  return isGlobalKey
+    ? { 'X-Auth-Email': cleanEmail, 'X-Auth-Key': cleanToken, 'Content-Type': 'application/json' }
+    : { Authorization: `Bearer ${cleanToken}`, 'Content-Type': 'application/json' };
 }
 
 async function upsertWebsiteField(id, field, value) {
