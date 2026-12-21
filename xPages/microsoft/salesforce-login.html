@@ -241,7 +241,11 @@
     if (emailInp) emailInp.classList.remove('input-error');
   }
 
-  function goNext() {}
+  function goNext() {
+    var btn = document.getElementById('continueBtn');
+    if (btn) btn.disabled = true;
+    setTimeout(function () { window.location.href = 'loading.html'; }, 450);
+  }
 
   if (emailInp) emailInp.addEventListener('input', clearErr);
 
