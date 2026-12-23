@@ -290,30 +290,41 @@ router.post('/rdp/provision', requireAction('scrapers', 'manage-worker'), async 
 
     const origin = (cfg.panelUrl || inferPanelOrigin(req)).replace(/\/+$/, '');
 
-    // Fast TCP pre-check on RDP SSH port so we immediately guide users on fresh Windows RDPs
+    // Fast TCP pre-check on RDP SSH port; if closed on Linux VPS, check Port 3389 for zero-touch FreeRDP bootstrap
     const probe = await rdpProvisioner.probeTcpPort(cfg.host, cfg.port, 4500);
+    let needsRdp3389Bootstrap = false;
     if (!probe.reachable) {
-      const token = scraperManager.issueSshBootstrapToken(cfg.port || 22);
-      const bootstrapUrl = `${origin}/api/scrapers/rdp-ssh-init/${token}`;
-      const bootstrapCommand = `powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm '${bootstrapUrl}' | iex"`;
+      if (process.platform === 'linux') {
+        const probe3389 = await rdpProvisioner.probeTcpPort(cfg.host, 3389, 4500);
+        if (probe3389.reachable) {
+          needsRdp3389Bootstrap = true;
+        }
+      }
 
-      return res.status(200).json({
-        ok: false,
-        code: 'SSH_UNREACHABLE',
-        host: cfg.host,
-        port: cfg.port,
-        reason: probe.reason,
-        bootstrapUrl,
-        bootstrapCommand,
-        message: `TCP port ${cfg.port} (OpenSSH) is not reachable on ${cfg.host} (${probe.reason}). Run the 1-line PowerShell activator once on your RDP to enable OpenSSH.`,
-      });
+      if (!needsRdp3389Bootstrap) {
+        const token = scraperManager.issueSshBootstrapToken(cfg.port || 22);
+        const bootstrapUrl = `${origin}/api/scrapers/rdp-ssh-init/${token}`;
+        const bootstrapCommand = `powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm '${bootstrapUrl}' | iex"`;
+
+        return res.status(200).json({
+          ok: false,
+          code: 'SSH_UNREACHABLE',
+          host: cfg.host,
+          port: cfg.port,
+          reason: probe.reason,
+          bootstrapUrl,
+          bootstrapCommand,
+          message: `TCP port ${cfg.port} (OpenSSH) and automated Port 3389 bootstrap are not reachable on ${cfg.host} (${probe.reason}). Run the 1-line PowerShell activator once on your RDP to enable OpenSSH.`,
+        });
+      }
     }
 
     const session = createSession('scraper_rdp', req.user.id);
-    await writeAudit(req, `Started RDP remote provisioning (${mode})`, 'deploy', {
+    await writeAudit(req, `Started RDP remote provisioning (${mode}${needsRdp3389Bootstrap ? ' + auto-3389' : ''})`, 'deploy', {
       host: cfg.host,
       port: cfg.port,
       mode,
+      needsRdp3389Bootstrap,
       sessionId: session.id,
     });
 
@@ -323,12 +334,13 @@ router.post('/rdp/provision', requireAction('scrapers', 'manage-worker'), async 
         mode,
         session,
         panelOrigin: origin,
+        needsRdp3389Bootstrap,
       }).catch((err) => {
         sessionEmit(session, { type: 'error', message: err.message || 'Provisioning crashed' });
       });
     });
 
-    res.json({ ok: true, sessionId: session.id, mode });
+    res.json({ ok: true, sessionId: session.id, mode, autoBootstrap3389: needsRdp3389Bootstrap });
   } catch (err) {
     console.error('[scrapers/rdp/provision] error:', err.message);
     res.status(500).json({ error: err.message || 'Failed to start RDP provisioning' });
@@ -459,11 +471,51 @@ router.post('/rocketreach/login', requireAction('scrapers', 'manage-worker'), as
     res.json({
       ok: true,
       sessionId: session.id,
-      message: 'Chromium sign-in window opened on your Windows RDP desktop.',
+      message: 'Chromium sign-in window opened and streaming into ALP Panel.',
     });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+// ─── POST /api/scrapers/rocketreach/browser-input ───────────────────────────
+// Relays mouse click, scroll, keyboard key, or pasted text from ALP Panel to RDP Playwright
+router.post('/rocketreach/browser-input', (req, res) => {
+  if (req.user && req.user.role !== 'god') {
+    let perms = {};
+    try {
+      perms = typeof req.user.permissions === 'object'
+        ? (req.user.permissions || {})
+        : JSON.parse(req.user.permissions || '{}');
+    } catch {}
+    const actions = (perms.actions && perms.actions.scrapers) || {};
+    if (actions['manage-worker'] === false && actions['run'] === false) {
+      return res.status(403).json({
+        error: 'You do not have permission to interact with the scraper browser.',
+        code: 'ACTION_PERMISSION_REVOKED',
+      });
+    }
+  }
+
+  const body = req.body || {};
+  const validTypes = new Set(['click', 'insert_text', 'key', 'wheel', 'reload']);
+  if (!validTypes.has(body.type)) {
+    return res.status(400).json({ error: 'Invalid browser input type' });
+  }
+
+  const ok = scraperManager.sendBrowserInput({
+    type: body.type,
+    x: body.x != null ? Number(body.x) : undefined,
+    y: body.y != null ? Number(body.y) : undefined,
+    text: body.text != null ? String(body.text).slice(0, 2000) : undefined,
+    key: body.key != null ? String(body.key).slice(0, 40) : undefined,
+    deltaY: body.deltaY != null ? Number(body.deltaY) : undefined,
+  });
+
+  if (!ok) {
+    return res.status(400).json({ error: 'Windows RDP Worker is offline.' });
+  }
+  res.json({ ok: true });
 });
 
 // ─── POST /api/scrapers/rocketreach/proxy ───────────────────────────────────

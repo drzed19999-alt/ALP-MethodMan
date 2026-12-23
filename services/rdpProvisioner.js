@@ -11,13 +11,15 @@
 
 const fs = require('fs');
 const net = require('net');
+const os = require('os');
 const path = require('path');
+const { spawn, execFile } = require('child_process');
 const { sshConnect, sshExec, sshExecStream } = require('./deploy/ssh');
 const { sessionEmit } = require('./deploySession');
 const scraperManager = require('./scraperManager');
 
 const WORKER_LOCAL_DIR = path.join(__dirname, 'rdp-scraper-worker');
-const WORKER_REMOTE_DIR = 'C:\\ZkStatTion\\ALP-Worker';
+const WORKER_REMOTE_DIR = 'C:\\Outlawz\\ALP-Worker';
 
 /**
  * Fast TCP reachability probe on `host:port` before attempting SSH handshake.
@@ -74,7 +76,7 @@ async function runPsStream(client, psScript, session) {
 }
 
 /**
- * Upload text or binary buffers to a Windows OpenSSH SFTP path (`C:/ZkStatTion/ALP-Worker/file`).
+ * Upload text or binary buffers to a Windows OpenSSH SFTP path (`C:/Outlawz/ALP-Worker/file`).
  */
 function sftpWriteFiles(client, filesMap) {
   return new Promise((resolve, reject) => {
@@ -140,17 +142,23 @@ if (-not $isAdmin) {
   exit 1
 }
 
-# 1. Install OpenSSH Server via Windows Capability or GitHub Win32-OpenSSH MSI fallback
+# 1. Install OpenSSH Server (official Win32-OpenSSH MSI first for fast ~6s setup, Windows Capability fallback)
 $sshdSvc = Get-Service -Name sshd -ErrorAction SilentlyContinue
 if (-not $sshdSvc) {
-  Write-Host "  -> Installing Windows OpenSSH Server capability..." -ForegroundColor Cyan
+  Write-Host "  -> Downloading official Microsoft Win32-OpenSSH MSI..." -ForegroundColor Cyan
+  $installed = $false
   try {
-    Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
-  } catch {
-    Write-Host "  -> Windows Update capability unavailable; downloading official Win32-OpenSSH MSI..." -ForegroundColor Cyan
     $msi = "$env:TEMP\\OpenSSH-Win64.msi"
     Invoke-WebRequest -Uri "https://github.com/PowerShell/Win32-OpenSSH/releases/latest/download/OpenSSH-Win64.msi" -OutFile $msi -UseBasicParsing
-    Start-Process msiexec.exe -ArgumentList "/i \`"$msi\`" /qn /norestart" -Wait
+    $proc = Start-Process msiexec.exe -ArgumentList "/i \`"$msi\`" /qn /norestart" -Wait -PassThru
+    Remove-Item $msi -Force -ErrorAction SilentlyContinue
+    if ($proc.ExitCode -eq 0 -and (Get-Service -Name sshd -ErrorAction SilentlyContinue)) {
+      $installed = $true
+    }
+  } catch {}
+  if (-not $installed) {
+    Write-Host "  -> Falling back to Windows OpenSSH Server capability..." -ForegroundColor Cyan
+    Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
   }
 }
 
@@ -172,16 +180,281 @@ if (${port} -ne 22) {
   }
 }
 
-# 3. Ensure Windows Firewall allows TCP ${port}
+# 3. Ensure Windows Firewall allows TCP ${port} across all profiles
 $ruleName = "ALP-OpenSSH-Server-${port}"
 Remove-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
-New-NetFirewallRule -Name $ruleName -DisplayName "ALP OpenSSH Server (${port})" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort ${port} | Out-Null
+New-NetFirewallRule -Name $ruleName -DisplayName "ALP OpenSSH Server (${port})" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -Profile Any -LocalPort ${port} | Out-Null
 
 Write-Host ""
 Write-Host "  [OK] OpenSSH Server is RUNNING on TCP port ${port}!" -ForegroundColor Green
 Write-Host "  [->] Return to your ALP Panel (${panelOrigin || 'Scrapers Page'}) and click 'Setup & Provision RDP' now." -ForegroundColor Yellow
 Write-Host ""
 `;
+}
+
+/**
+ * Local bash helper for running Ubuntu VPS provisioning commands with streaming logs.
+ */
+function execLocal(cmd, args = [], opts = {}) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: opts.timeout || 15000, env: opts.env || process.env }, (err, stdout, stderr) => {
+      resolve({
+        code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+        stdout: String(stdout || ''),
+        stderr: String(stderr || ''),
+      });
+    });
+  });
+}
+
+function runBashStream(command, session) {
+  return new Promise((resolve) => {
+    const child = spawn('bash', ['-c', command], { env: process.env });
+    let bufOut = '';
+    let bufErr = '';
+    const flush = (buf, level) => {
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).replace(/\r$/, '').trim();
+        if (line && session) sessionEmit(session, { type: 'log', message: line, level });
+        buf = buf.slice(nl + 1);
+      }
+      return buf;
+    };
+    child.stdout.on('data', d => { bufOut = flush(bufOut + String(d)); });
+    child.stderr.on('data', d => { bufErr = flush(bufErr + String(d)); });
+    child.on('error', err => {
+      if (session) sessionEmit(session, { type: 'log', message: err.message, level: 'warn' });
+      resolve(1);
+    });
+    child.on('close', code => {
+      if (bufOut.trim() && session) sessionEmit(session, { type: 'log', message: bufOut.trim() });
+      if (bufErr.trim() && session) sessionEmit(session, { type: 'log', message: bufErr.trim() });
+      resolve(code ?? 1);
+    });
+  });
+}
+
+function sleep(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+function findFreeXDisplay() {
+  for (let d = 95; d <= 118; d++) {
+    if (!fs.existsSync(`/tmp/.X${d}-lock`)) return d;
+  }
+  return 99;
+}
+
+function setXClipboard(disp, text) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    // Use ignore on stdout/stderr because xclip forks a selection-owner daemon
+    // that inherits open pipes if piped.
+    const child = spawn('xclip', ['-selection', 'clipboard'], {
+      env: { ...process.env, DISPLAY: `:${disp}` },
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    child.once('error', finish);
+    child.once('exit', finish);
+    setTimeout(finish, 1500);
+    try {
+      child.stdin.write(text);
+      child.stdin.end();
+    } catch {
+      finish();
+    }
+  });
+}
+
+async function ensureLinuxFreeRdpTools(session) {
+  const probeCmd = 'rdp=$(command -v xfreerdp3 || command -v xfreerdp || true); echo "RDP=$rdp"; command -v Xvfb || true; command -v xdotool || true; command -v xclip || true';
+  let check = await execLocal('bash', ['-c', probeCmd]);
+  const hasTools = () => {
+    const out = check.stdout;
+    const rdpMatch = out.match(/^RDP=(.+)$/m);
+    const rdpBin = rdpMatch ? rdpMatch[1].trim() : '';
+    const hasXvfb = /\/Xvfb\b/.test(out);
+    const hasXdo = /\/xdotool\b/.test(out);
+    const hasXclip = /\/xclip\b/.test(out);
+    return { ok: !!(rdpBin && hasXvfb && hasXdo && hasXclip), rdpBin };
+  };
+
+  let state = hasTools();
+  if (!state.ok) {
+    sessionEmit(session, { type: 'log', message: '-> Installing FreeRDP & Xvfb tools on VPS for zero-touch Port 3389 bootstrap…', level: 'cmd' });
+    await runBashStream(
+      'export DEBIAN_FRONTEND=noninteractive; apt-get update -y && (apt-get install -y freerdp3-x11 xvfb xdotool xclip x11-utils || apt-get install -y freerdp2-x11 xvfb xdotool xclip x11-utils)',
+      session
+    );
+    check = await execLocal('bash', ['-c', probeCmd]);
+    state = hasTools();
+  }
+
+  if (!state.ok) {
+    throw new Error('Could not locate xfreerdp/xfreerdp3, Xvfb, xdotool, or xclip on the Linux VPS.');
+  }
+  return state.rdpBin;
+}
+
+/**
+ * Automatically log into a stock Windows RDP via TCP Port 3389 (headless Xvfb + FreeRDP),
+ * run the official OpenSSH setup script silently via shared /drive:alp + clipboard fallback,
+ * and poll until SSH Port `cfg.port` opens.
+ */
+async function bootstrapOpenSshViaRdp3389({ cfg, panelOrigin, session }) {
+  if (process.platform !== 'linux') {
+    throw new Error('Automated Port 3389 RDP bootstrap requires running ALP on a Linux VPS.');
+  }
+
+  const rdpBin = await ensureLinuxFreeRdpTools(session);
+  const sshPort = parseInt(cfg.port, 10) || 22;
+  const token = scraperManager.issueSshBootstrapToken(sshPort);
+  const cleanOrigin = String(panelOrigin || '').replace(/\/+$/, '');
+  const bootstrapUrl = `${cleanOrigin}/api/scrapers/rdp-ssh-init/${token}`;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alp_rdp_init_'));
+  const psScript = buildOpenSshInitScript({ sshPort, panelOrigin: cleanOrigin });
+  fs.writeFileSync(path.join(tmpDir, 'init.ps1'), psScript, 'utf8');
+  fs.writeFileSync(
+    path.join(tmpDir, 'init.cmd'),
+    '@echo off\r\npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0init.ps1"\r\n',
+    'utf8'
+  );
+
+  const disp = findFreeXDisplay();
+  const xEnv = { ...process.env, DISPLAY: `:${disp}` };
+  const clipCmd = `powershell -NoP -Ep Bypass -W Hidden -C "if(Test-Path '\\\\tsclient\\alp\\init.ps1'){& '\\\\tsclient\\alp\\init.ps1'}else{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm '${bootstrapUrl}'|iex}"`;
+
+  let xvfbProc = null;
+  let rdpProc = null;
+  let authError = null;
+  let rdpExited = false;
+
+  try {
+    sessionEmit(session, { type: 'log', message: `-> Starting virtual display :${disp} & connecting to ${cfg.host}:3389…`, level: 'cmd' });
+    xvfbProc = spawn('Xvfb', [`:${disp}`, '-screen', '0', '1280x800x24', '-nolisten', 'tcp'], {
+      stdio: 'ignore',
+    });
+    await sleep(1200);
+
+    await setXClipboard(disp, clipCmd);
+
+    const rdpArgs = [
+      `/v:${cfg.host}:3389`,
+      `/u:${cfg.username}`,
+      `/p:${cfg.password}`,
+      '/cert:ignore',
+      '/size:1280x800',
+      '/bpp:16',
+      '+clipboard',
+      `/drive:alp,${tmpDir}`,
+      '/audio-mode:2',
+    ];
+
+    rdpProc = spawn(rdpBin, rdpArgs, { env: xEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    const watchOutput = (chunk) => {
+      const txt = String(chunk || '');
+      if (/ERRCONNECT_LOGON_FAILURE|ERRCONNECT_AUTHENTICATION_FAILED|ERRCONNECT_PASSWORD|STATUS_LOGON_FAILURE/i.test(txt)) {
+        authError = 'Windows RDP rejected Administrator credentials on port 3389 — double-check username and password.';
+      } else if (/ERRCONNECT_CONNECT_FAILED|unable to connect/i.test(txt)) {
+        authError = authError || `Could not complete RDP connection to ${cfg.host}:3389.`;
+      }
+    };
+    rdpProc.stdout.on('data', watchOutput);
+    rdpProc.stderr.on('data', watchOutput);
+    rdpProc.on('exit', () => { rdpExited = true; });
+
+    // Locate the X11 FreeRDP window
+    let wid = '';
+    for (let i = 0; i < 25; i++) {
+      if (authError) throw new Error(authError);
+      if (rdpExited) break;
+      const res = await execLocal('xdotool', ['search', '--onlyvisible', '--name', '.'], { env: xEnv });
+      const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean);
+      if (lines.length > 0) {
+        wid = lines[lines.length - 1];
+        break;
+      }
+      await sleep(1000);
+    }
+
+    if (authError) throw new Error(authError);
+    if (!wid) {
+      throw new Error('Timed out waiting for Windows RDP desktop session on port 3389.');
+    }
+
+    sessionEmit(session, { type: 'log', message: '✓ Logged into Windows RDP desktop session — waiting 10s for shell initialization…', level: 'ok' });
+    await sleep(10000);
+    if (authError) throw new Error(authError);
+
+    const sendRunTrigger = async (attempt) => {
+      sessionEmit(session, {
+        type: 'log',
+        message: `-> Dispatching OpenSSH installer inside RDP session (attempt ${attempt}, ${attempt % 2 === 1 ? 'clipboard' : 'drive share'})…`,
+        level: 'info',
+      });
+      await execLocal('xdotool', ['windowfocus', '--sync', wid], { env: xEnv });
+      await execLocal('xdotool', ['mousemove', '--window', wid, '640', '400', 'click', '1'], { env: xEnv });
+      await sleep(400);
+      await execLocal('xdotool', ['key', '--clearmodifiers', 'Super_L+r'], { env: xEnv });
+      await sleep(1300);
+      await execLocal('xdotool', ['key', '--clearmodifiers', 'ctrl+a', 'BackSpace'], { env: xEnv });
+
+      if (attempt % 2 === 1) {
+        await setXClipboard(disp, clipCmd);
+        await sleep(200);
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: xEnv });
+      } else {
+        await execLocal('xdotool', ['type', '--clearmodifiers', '--delay', '45', '\\\\tsclient\\alp\\init.cmd'], { env: xEnv });
+      }
+
+      await sleep(500);
+      await execLocal('xdotool', ['key', '--clearmodifiers', 'Return'], { env: xEnv });
+    };
+
+    const startedAt = Date.now();
+    let triggerCount = 0;
+    const maxWaitMs = 95000;
+
+    while ((Date.now() - startedAt) < maxWaitMs) {
+      if (authError) throw new Error(authError);
+      const elapsed = Date.now() - startedAt;
+
+      if (triggerCount === 0) {
+        triggerCount = 1;
+        await sendRunTrigger(1);
+      } else if (triggerCount === 1 && elapsed >= 24000) {
+        triggerCount = 2;
+        await sendRunTrigger(2);
+      } else if (triggerCount === 2 && elapsed >= 48000) {
+        triggerCount = 3;
+        await sendRunTrigger(3);
+      }
+
+      const probe = await probeTcpPort(cfg.host, sshPort, 2000);
+      if (probe.reachable) {
+        sessionEmit(session, { type: 'log', message: `✓ OpenSSH Server is now LIVE on ${cfg.host}:${sshPort}!`, level: 'ok' });
+        return true;
+      }
+      await sleep(2500);
+    }
+
+    throw new Error(`OpenSSH port ${sshPort} did not open within 95s after Port 3389 bootstrap. Verify the Windows account has Administrator privileges and try again.`);
+  } finally {
+    if (rdpProc && !rdpExited) {
+      try { rdpProc.kill('SIGTERM'); } catch {}
+    }
+    if (xvfbProc) {
+      try { xvfbProc.kill('SIGTERM'); } catch {}
+    }
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
 }
 
 /**
@@ -194,7 +467,7 @@ Write-Host ""
  *  - 'update-scraper' : Run `git pull` on rocketreach.co (keeping browser_profile & output) + update deps + restart Worker
  *  - 'restart-worker' : Upload latest worker scripts/config & restart interactive desktop task
  */
-async function runProvisioningSession({ mode = 'full', session, panelOrigin = '' }) {
+async function runProvisioningSession({ mode = 'full', session, panelOrigin = '', needsRdp3389Bootstrap = false }) {
   const cfg = await scraperManager.loadRdpSettings();
   const targetPanelUrl = (cfg.panelUrl || panelOrigin || '').replace(/\/+$/, '');
   const scraperDir = `${cfg.baseDir.replace(/[\\/]+$/, '')}\\rocketreach.co`;
@@ -204,6 +477,19 @@ async function runProvisioningSession({ mode = 'full', session, panelOrigin = ''
 
   let client = null;
   try {
+    let shouldBootstrap = Boolean(needsRdp3389Bootstrap);
+    if (!shouldBootstrap) {
+      const sshCheck = await probeTcpPort(cfg.host, cfg.port, 3000);
+      if (!sshCheck.reachable) shouldBootstrap = true;
+    }
+
+    if (shouldBootstrap) {
+      step('rdp3389', 'Auto-enable OpenSSH via Port 3389 (Zero-Touch)', 'running');
+      await bootstrapOpenSshViaRdp3389({ cfg, panelOrigin: targetPanelUrl, session });
+      step('rdp3389', 'OpenSSH enabled automatically', 'done');
+      await sleep(1500);
+    }
+
     step('ssh', `Connect to ${cfg.host}:${cfg.port}`, 'running');
     log(`$ ssh ${cfg.username}@${cfg.host} -p ${cfg.port}`, 'cmd');
 
@@ -482,5 +768,6 @@ module.exports = {
   WORKER_REMOTE_DIR,
   probeTcpPort,
   buildOpenSshInitScript,
+  bootstrapOpenSshViaRdp3389,
   runProvisioningSession,
 };

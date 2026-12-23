@@ -1,7 +1,7 @@
 """
 ALP OutLaws — Zero-Touch RocketReach Bridge (Runs on Windows RDP)
 
-Dynamically imports `rocketreach_scraper.py` from `C:\\ZkStatTion\\Scrapers\\rocketreach.co`
+Dynamically imports `rocketreach_scraper.py` from `C:\\Outlawz\\Scrapers\\rocketreach.co`
 WITHOUT modifying any file in that repository (keeping `git pull` / `update.bat` 100% clean).
 
 Features:
@@ -14,6 +14,7 @@ Features:
     and incremental per-page HTTPS sync to the ALP VPS panel.
 """
 
+import base64
 import contextlib
 import importlib
 import io
@@ -138,23 +139,93 @@ def wait_interruptible(page, seconds: float, stop_event):
     return True
 
 
-def wait_until_signed_in_or_solved(rr, page, stop_event, emit_log, emit_challenge, kind="challenge", timeout_sec=600):
+def _drain_input_queue(input_queue):
+    """Clear any stale remote-browser inputs before entering an interactive wait."""
+    if not input_queue:
+        return
+    while True:
+        try:
+            input_queue.get_nowait()
+        except Exception:
+            break
+
+
+def _pump_remote_browser(page, input_queue, emit_frame, last_shot_at: float) -> float:
+    """Apply queued mouse/keyboard actions from the ALP Panel and emit periodic JPEG frames."""
+    had_input = False
+    if input_queue:
+        while True:
+            try:
+                act = input_queue.get_nowait()
+            except Exception:
+                break
+            if not isinstance(act, dict):
+                continue
+            had_input = True
+            kind = act.get("type")
+            try:
+                if kind == "click":
+                    page.mouse.click(float(act.get("x", 0)), float(act.get("y", 0)))
+                elif kind == "insert_text":
+                    txt = str(act.get("text") or "")
+                    if txt:
+                        page.keyboard.insert_text(txt)
+                elif kind == "key":
+                    key = str(act.get("key") or "Enter")
+                    page.keyboard.press(key)
+                elif kind == "wheel":
+                    page.mouse.wheel(0, float(act.get("deltaY", 0)))
+                elif kind == "reload":
+                    page.reload(wait_until="domcontentloaded", timeout=30_000)
+            except Exception:
+                pass
+
+    now = time.time()
+    if emit_frame and (had_input or (now - last_shot_at) >= 0.75):
+        if had_input:
+            try:
+                page.wait_for_timeout(120)
+            except Exception:
+                pass
+        try:
+            raw = page.screenshot(type="jpeg", quality=52)
+            b64 = base64.b64encode(raw).decode("ascii")
+            emit_frame({
+                "image": b64,
+                "url": page.url,
+                "width": 1440,
+                "height": 900,
+                "ts": int(time.time() * 1000),
+            })
+            return time.time()
+        except Exception:
+            pass
+    return last_shot_at
+
+
+def wait_until_signed_in_or_solved(
+    rr, page, stop_event, emit_log, emit_challenge, kind="challenge", timeout_sec=600,
+    emit_frame=None, input_queue=None
+):
     """
     Non-blocking replacement for `ask()` / `wait_for_login()` when RocketReach presents
-    a Cloudflare challenge or login wall on the RDP desktop Chromium window.
+    a Cloudflare challenge or login wall, streaming live interactive frames to ALP Panel.
     """
     msg = (
-        "Sign in to RocketReach in the Chromium window on your Windows RDP desktop. The worker will continue automatically."
+        "Sign in to RocketReach in the In-Panel Browser (or on your RDP screen). The worker will continue automatically."
         if kind == "login"
-        else "RocketReach requested a human verification check on your Windows RDP browser. Solve it on the RDP window to auto-resume."
+        else "RocketReach requested a human verification check. Complete it in the In-Panel Browser to auto-resume."
     )
+    _drain_input_queue(input_queue)
     emit_challenge(True, kind, msg)
     deadline = time.time() + timeout_sec
+    last_shot_at = 0.0
     try:
         while time.time() < deadline:
             if stop_event and stop_event.is_set():
                 raise rr.ScrapeStop("Stopped by operator.")
-            page.wait_for_timeout(700)
+            last_shot_at = _pump_remote_browser(page, input_queue, emit_frame, last_shot_at)
+            page.wait_for_timeout(200)
             where = urlparse(page.url)
             host = where.hostname or ""
             if host.endswith("rocketreach.co") and not where.path.startswith(("/login", "/signup", "/complete")):
@@ -174,7 +245,9 @@ def wait_until_signed_in_or_solved(rr, page, stop_event, emit_log, emit_challeng
         emit_challenge(False, kind, "")
 
 
-def open_results_bridged(rr, page, url, stem, stop_event, emit_log, emit_challenge):
+def open_results_bridged(
+    rr, page, url, stem, stop_event, emit_log, emit_challenge, emit_frame=None, input_queue=None
+):
     """Non-interactive port of `rr.open_results()` that alerts ALP UI instead of blocking on `input()`."""
     def _load():
         page.goto(url, wait_until="domcontentloaded", timeout=60_000)
@@ -182,17 +255,23 @@ def open_results_bridged(rr, page, url, stem, stop_event, emit_log, emit_challen
 
     state = _load()
     if state == "challenge":
-        wait_until_signed_in_or_solved(rr, page, stop_event, emit_log, emit_challenge, kind="challenge", timeout_sec=420)
+        wait_until_signed_in_or_solved(
+            rr, page, stop_event, emit_log, emit_challenge, kind="challenge", timeout_sec=420,
+            emit_frame=emit_frame, input_queue=input_queue
+        )
         state = rr.page_state(page)
 
     if state == "login":
-        emit_log("⚠ RocketReach session is signed out — waiting for sign-in on RDP browser…", "warn")
-        wait_until_signed_in_or_solved(rr, page, stop_event, emit_log, emit_challenge, kind="login", timeout_sec=600)
+        emit_log("⚠ RocketReach session is signed out — waiting for sign-in via In-Panel Browser / RDP…", "warn")
+        wait_until_signed_in_or_solved(
+            rr, page, stop_event, emit_log, emit_challenge, kind="login", timeout_sec=600,
+            emit_frame=emit_frame, input_queue=input_queue
+        )
         state = _load()
 
     if state == "login":
         rr.remember(signed_in=False)
-        raise rr.ScrapeStop("Not signed in to RocketReach. Click 'Open Sign-In Browser' first.")
+        raise rr.ScrapeStop("Not signed in to RocketReach. Click 'Sign In to RocketReach (In-Panel)' first.")
 
     if state not in ("results", "empty"):
         rr.OUTPUT_DIR.mkdir(exist_ok=True)
@@ -208,33 +287,39 @@ def open_results_bridged(rr, page, url, stem, stop_event, emit_log, emit_challen
     return state == "results"
 
 
-def run_login_flow(scraper_dir: str, stop_event, emit_log, emit_challenge, emit_step):
-    """Open Chromium on the RDP desktop at `rocketreach.co/login` and confirm session."""
+def run_login_flow(scraper_dir: str, stop_event, emit_log, emit_challenge, emit_step, emit_frame=None, input_queue=None):
+    """Open Chromium on the RDP desktop at `rocketreach.co/login` and stream it into ALP Panel."""
     rr = load_rr_module(scraper_dir)
     from playwright.sync_api import sync_playwright
 
-    emit_step("browser", "Launch Chromium on RDP Desktop", "running")
-    emit_log("── Opening Chromium with persistent profile on RDP desktop ──", "cmd")
+    emit_step("browser", "Launch Chromium on RDP", "running")
+    emit_log("── Opening Chromium with persistent profile & streaming to ALP Panel ──", "cmd")
 
     with sync_playwright() as pw:
         ctx = rr.open_browser(pw, None)
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.goto(f"{rr.BASE}/login", wait_until="domcontentloaded", timeout=60_000)
-            emit_step("browser", "Chromium open on RDP", "done")
+            emit_step("browser", "Chromium streaming to panel", "done")
 
             emit_step("auth", "Wait for RocketReach sign-in", "running")
             # Check if already logged in (RocketReach redirects /login -> /person or /dashboard)
             page.wait_for_timeout(1500)
             where = urlparse(page.url)
             if where.path.startswith(("/login", "/signup")):
-                wait_until_signed_in_or_solved(rr, page, stop_event, emit_log, emit_challenge, kind="login", timeout_sec=600)
+                wait_until_signed_in_or_solved(
+                    rr, page, stop_event, emit_log, emit_challenge, kind="login", timeout_sec=600,
+                    emit_frame=emit_frame, input_queue=input_queue
+                )
 
             emit_log("Verifying RocketReach search session…", "info")
             page.goto(rr.search_url("person", "manager", 10), wait_until="domcontentloaded", timeout=60_000)
             state = rr.page_state(page)
             if state == "challenge":
-                wait_until_signed_in_or_solved(rr, page, stop_event, emit_log, emit_challenge, kind="challenge", timeout_sec=300)
+                wait_until_signed_in_or_solved(
+                    rr, page, stop_event, emit_log, emit_challenge, kind="challenge", timeout_sec=300,
+                    emit_frame=emit_frame, input_queue=input_queue
+                )
                 state = rr.page_state(page)
 
             if state in ("results", "empty"):
@@ -318,7 +403,7 @@ def run_proxy_flow(scraper_dir: str, action: str, proxy_value: str, emit_log, em
     return get_telemetry(scraper_dir)
 
 
-def preview_companies(scraper_dir: str, query: str, stop_event, emit_log, emit_challenge):
+def preview_companies(scraper_dir: str, query: str, stop_event, emit_log, emit_challenge, emit_frame=None, input_queue=None):
     """Fetch matching company cards on RocketReach so the user can choose the exact company in ALP UI."""
     rr = load_rr_module(scraper_dir)
     from playwright.sync_api import sync_playwright
@@ -329,7 +414,7 @@ def preview_companies(scraper_dir: str, query: str, stop_event, emit_log, emit_c
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             has_results = open_results_bridged(
                 rr, page, rr.search_url("company", query, 10), "company_preview",
-                stop_event, emit_log, emit_challenge
+                stop_event, emit_log, emit_challenge, emit_frame=emit_frame, input_queue=input_queue
             )
             if not has_results:
                 return []
@@ -363,6 +448,8 @@ def run_scrape_job(
     emit_step,
     emit_challenge,
     sync_progress,
+    emit_frame=None,
+    input_queue=None,
 ):
     """
     Execute a full People or Company+Employees scrape run with live streaming,
@@ -422,7 +509,7 @@ def run_scrape_job(
                     emit_step("company", f"Locate company '{query}' (#{pick_index})", "running")
                     if not open_results_bridged(
                         rr, page, rr.search_url("company", query, 10), stem,
-                        stop_event, emit_log, emit_challenge
+                        stop_event, emit_log, emit_challenge, emit_frame=emit_frame, input_queue=input_queue
                     ):
                         emit_step("company", "No matching companies", "warn")
                         emit_log(f"⚠ No company results found for '{query}'.", "warn")
@@ -469,7 +556,10 @@ def run_scrape_job(
                     total_lbl = "" if pages >= rr.ALL_PAGES else f" of {pages}"
                     emit_log(f"── Page {page_no}{total_lbl} ──", "cmd")
 
-                    if not open_results_bridged(rr, page, page_url, stem, stop_event, emit_log, emit_challenge):
+                    if not open_results_bridged(
+                        rr, page, page_url, stem, stop_event, emit_log, emit_challenge,
+                        emit_frame=emit_frame, input_queue=input_queue
+                    ):
                         emit_log(f"Page {page_no}: no more results.", "info")
                         break
 
@@ -502,7 +592,10 @@ def run_scrape_job(
                                 break
                             if not unlocker.wait(page):
                                 break
-                            open_results_bridged(rr, page, page_url, stem, stop_event, emit_log, emit_challenge)
+                            open_results_bridged(
+                                rr, page, page_url, stem, stop_event, emit_log, emit_challenge,
+                                emit_frame=emit_frame, input_queue=input_queue
+                            )
                             result = unlocker.unlock(page, card)
 
                         if result == "limited" or (stop_event and stop_event.is_set()):

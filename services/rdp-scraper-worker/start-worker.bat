@@ -15,7 +15,7 @@ if not exist "config.json" (
 for /f "usebackq delims=" %%P in (`powershell -NoProfile -Command "(Get-Content 'config.json' -Raw | ConvertFrom-Json).scraper_dir"`) do (
     set "SCRAPER_DIR=%%P"
 )
-if "%SCRAPER_DIR%"=="" set "SCRAPER_DIR=C:\ZkStatTion\Scrapers\rocketreach.co"
+if "%SCRAPER_DIR%"=="" set "SCRAPER_DIR=C:\Outlawz\Scrapers\rocketreach.co"
 
 set "VENV_PY=%SCRAPER_DIR%\.venv\Scripts\python.exe"
 if not exist "%VENV_PY%" (

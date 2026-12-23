@@ -39,7 +39,7 @@ const ScrapersPage = (() => {
       username: 'Administrator',
       hasPassword: false,
       passwordHint: '',
-      baseDir: 'C:\\ZkStatTion\\Scrapers',
+      baseDir: 'C:\\Outlawz\\Scrapers',
       repoUrl: 'https://github.com/drzed19999-alt/rocketreach.co-scraper.git',
       panelUrl: window.location.origin,
       workerTokenHint: '',
@@ -58,6 +58,10 @@ const ScrapersPage = (() => {
   let _term = null;
   let _socketHandlers = [];
   let _permListener = null;
+  let _remoteBrowserOpen = false;
+  let _remoteBrowserForLogin = false;
+  let _lastFrame = null;
+  let _lastWheelSentAt = 0;
 
   function esc(s) {
     const d = document.createElement('div');
@@ -106,7 +110,7 @@ const ScrapersPage = (() => {
             <span>RocketReach</span>
             <span class="scr-provider-domain">rocketreach.co</span>
           </button>
-          <span style="font-size:12px;color:var(--text-tertiary);padding-left:4px;">Modular hub — ready for additional scrapers in <code>C:\\ZkStatTion\\Scrapers</code></span>
+          <span style="font-size:12px;color:var(--text-tertiary);padding-left:4px;">Modular hub — ready for additional scrapers in <code>C:\\Outlawz\\Scrapers</code></span>
         </div>
 
         <!-- Dynamic Challenge / Human-Check Banner -->
@@ -205,12 +209,39 @@ const ScrapersPage = (() => {
       _paintChallengeBanner();
       _paintStatusCards();
       _paintActiveJobControls();
+
+      if (
+        _remoteBrowserOpen &&
+        _remoteBrowserForLogin &&
+        !workerState.challengeActive &&
+        !workerState.busy &&
+        workerState.rocketreach?.signed_in === true
+      ) {
+        _remoteBrowserOpen = false;
+        _remoteBrowserForLogin = false;
+        window.ALPModal?.hideModal?.();
+        if (window.showToast) window.showToast('✓ RocketReach Signed In & Ready!', 'success');
+      }
     });
 
     on('scraper:log', (evt) => {
       if (!_term || !evt || !evt.line) return;
       _term.setStatus('running');
       _term.log(evt.line, evt.level ? { level: evt.level } : undefined);
+    });
+
+    on('scraper:browser-frame', (frame) => {
+      if (!frame || !frame.image) return;
+      _lastFrame = frame;
+      const img = document.getElementById('scr-rb-img');
+      const ph = document.getElementById('scr-rb-placeholder');
+      const urlEl = document.getElementById('scr-rb-url');
+      if (img) {
+        img.src = `data:image/jpeg;base64,${frame.image}`;
+        img.style.display = 'block';
+      }
+      if (ph) ph.style.display = 'none';
+      if (urlEl && frame.url) urlEl.textContent = frame.url;
     });
 
     on('scraper:challenge', (evt) => {
@@ -281,12 +312,15 @@ const ScrapersPage = (() => {
     slot.innerHTML = `
       <div class="scr-challenge-banner">
         <div>
-          <strong>⚡ Action Required on Windows RDP Desktop:</strong>
-          ${esc(_state.worker.challengeMessage || 'Open your Remote Desktop window to complete RocketReach sign-in or Cloudflare verification. The job will resume automatically.')}
+          <strong>⚡ Interactive Action Required:</strong>
+          ${esc(_state.worker.challengeMessage || 'RocketReach needs sign-in or Cloudflare verification. Open the In-Panel Browser below to complete it directly.')}
         </div>
-        ${_state.worker.activeRunId && canAct('run') ? `
-          <button type="button" class="btn btn-danger" onclick="ScrapersPage.stopRun('${esc(_state.worker.activeRunId)}')">Stop &amp; Save</button>
-        ` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0;">
+          <button type="button" class="btn btn-primary" onclick="ScrapersPage.openRemoteBrowserModal(false)">🖥 Open In-Panel Browser</button>
+          ${_state.worker.activeRunId && canAct('run') ? `
+            <button type="button" class="btn btn-danger" onclick="ScrapersPage.stopRun('${esc(_state.worker.activeRunId)}')">Stop &amp; Save</button>
+          ` : ''}
+        </div>
       </div>
     `;
   }
@@ -359,7 +393,7 @@ const ScrapersPage = (() => {
         ${canManage ? `
           <div class="scr-card-actions">
             <button type="button" class="scr-mini-btn scr-mini-btn-gold" ${!w.online || w.busy ? 'disabled' : ''} onclick="ScrapersPage.launchLoginBrowser()">
-              🔑 Open Sign-In Browser on RDP
+              🔑 Sign In to RocketReach (In-Panel)
             </button>
           </div>
         ` : ''}
@@ -877,19 +911,146 @@ const ScrapersPage = (() => {
 
   async function launchLoginBrowser() {
     try {
-      const res = await window.ALPApi.rocketReachLogin();
-      if (res.sessionId && window.AlpTerminal) {
-        window.AlpTerminal.streamModal({
-          sessionId: res.sessionId,
-          title: 'RocketReach Sign-In on Windows RDP',
-          subtitle: 'Complete sign-in in the Chromium window opened on your RDP desktop',
-          lockWhileRunning: false,
-          onDone: () => refresh(true),
-        });
+      if (_term) {
+        _term.setStatus('running');
+        _term.log('Launching Chromium on RDP and streaming live view into ALP Panel…', { level: 'cmd' });
       }
+      await window.ALPApi.rocketReachLogin();
+      openRemoteBrowserModal(true);
     } catch (err) {
       if (window.showToast) window.showToast(err.message || 'Failed to open sign-in browser', 'error');
     }
+  }
+
+  function openRemoteBrowserModal(forLogin = false) {
+    _remoteBrowserOpen = true;
+    _remoteBrowserForLogin = Boolean(forLogin);
+
+    const frameImgStyle = _lastFrame?.image ? 'display:block;' : 'display:none;';
+    const frameSrc = _lastFrame?.image ? `data:image/jpeg;base64,${_lastFrame.image}` : '';
+    const phStyle = _lastFrame?.image ? 'display:none;' : 'display:flex;';
+    const initialUrl = _lastFrame?.url || 'https://rocketreach.co/login';
+
+    window.ALPModal.showModal({
+      title: 'RocketReach In-Panel Browser (Live from RDP)',
+      width: '980px',
+      hideButtons: true,
+      onCancel: () => {
+        _remoteBrowserOpen = false;
+        _remoteBrowserForLogin = false;
+      },
+      content: `
+        <div class="scr-rb-shell">
+          <div class="scr-rb-topbar">
+            <span class="scr-pill scr-pill-ok">● Live</span>
+            <span id="scr-rb-url" class="scr-rb-url">${esc(initialUrl)}</span>
+            <span style="font-size:11.5px;color:var(--text-tertiary);">${forLogin ? 'Waiting for RocketReach sign-in…' : 'Complete challenge to resume'}</span>
+            <button type="button" class="scr-mini-btn" onclick="ScrapersPage.sendBrowserReload()">↻ Reload</button>
+          </div>
+
+          <div id="scr-rb-viewport" class="scr-rb-viewport" tabindex="0" title="Click anywhere inside and type, or use the text box below">
+            <img id="scr-rb-img" class="scr-rb-img" src="${frameSrc}" style="${frameImgStyle}" alt="Live RocketReach browser" />
+            <div id="scr-rb-placeholder" class="scr-rb-placeholder" style="${phStyle}">
+              <div style="font-size:20px;">⏳</div>
+              <div>Waiting for live browser frame from Windows RDP…</div>
+              <div style="font-size:11.5px;">Click any input field once visible to type or paste credentials below.</div>
+            </div>
+          </div>
+
+          <div class="scr-rb-toolbar">
+            <input id="scr-rb-text" class="scr-input" style="flex:1;min-width:220px;" type="text" placeholder="Paste email or password here and press Enter or click Send Text…" />
+            <button type="button" class="btn btn-primary" onclick="ScrapersPage.sendBrowserText()">Send Text</button>
+            <button type="button" class="scr-mini-btn" onclick="ScrapersPage.sendBrowserKey('Tab')">Tab ⇥</button>
+            <button type="button" class="scr-mini-btn" onclick="ScrapersPage.sendBrowserKey('Enter')">Enter ↵</button>
+            <button type="button" class="scr-mini-btn" onclick="ScrapersPage.sendBrowserKey('Backspace')">⌫</button>
+          </div>
+        </div>
+      `,
+    });
+
+    const vp = document.getElementById('scr-rb-viewport');
+    const textInput = document.getElementById('scr-rb-text');
+
+    if (vp) {
+      vp.addEventListener('click', (e) => {
+        const rect = vp.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const x = Math.max(0, Math.min(1440, Math.round(((e.clientX - rect.left) / rect.width) * 1440)));
+        const y = Math.max(0, Math.min(900, Math.round(((e.clientY - rect.top) / rect.height) * 900)));
+
+        const dot = document.createElement('div');
+        dot.className = 'scr-rb-ripple';
+        dot.style.left = `${e.clientX - rect.left}px`;
+        dot.style.top = `${e.clientY - rect.top}px`;
+        vp.appendChild(dot);
+        setTimeout(() => dot.remove(), 480);
+
+        vp.focus();
+        window.ALPApi.rocketReachBrowserInput({ type: 'click', x, y }).catch(() => {});
+      });
+
+      vp.addEventListener('keydown', (e) => {
+        const specialKeys = new Set([
+          'Enter', 'Tab', 'Backspace', 'Escape', 'Delete',
+          'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+          'Home', 'End', 'PageUp', 'PageDown',
+        ]);
+        if (specialKeys.has(e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          window.ALPApi.rocketReachBrowserInput({ type: 'key', key: e.key }).catch(() => {});
+          return;
+        }
+        if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          window.ALPApi.rocketReachBrowserInput({ type: 'insert_text', text: e.key }).catch(() => {});
+        }
+      });
+
+      vp.addEventListener('paste', (e) => {
+        const txt = e.clipboardData?.getData('text');
+        if (txt) {
+          e.preventDefault();
+          e.stopPropagation();
+          window.ALPApi.rocketReachBrowserInput({ type: 'insert_text', text: txt }).catch(() => {});
+        }
+      });
+
+      vp.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const now = Date.now();
+        if (now - _lastWheelSentAt < 120) return;
+        _lastWheelSentAt = now;
+        window.ALPApi.rocketReachBrowserInput({ type: 'wheel', deltaY: e.deltaY }).catch(() => {});
+      }, { passive: false });
+    }
+
+    if (textInput) {
+      textInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          sendBrowserText();
+        }
+      });
+    }
+  }
+
+  function sendBrowserText() {
+    const input = document.getElementById('scr-rb-text');
+    const txt = input ? input.value : '';
+    if (!txt) return;
+    window.ALPApi.rocketReachBrowserInput({ type: 'insert_text', text: txt }).then(() => {
+      if (input) input.value = '';
+    }).catch(() => {});
+  }
+
+  function sendBrowserKey(key) {
+    window.ALPApi.rocketReachBrowserInput({ type: 'key', key }).catch(() => {});
+  }
+
+  function sendBrowserReload() {
+    window.ALPApi.rocketReachBrowserInput({ type: 'reload' }).catch(() => {});
   }
 
   function openProxyModal() {
@@ -925,7 +1086,7 @@ const ScrapersPage = (() => {
       return;
     }
     try {
-      window.ALPModal.closeModal?.();
+      window.ALPModal.hideModal?.();
       const res = await window.ALPApi.rocketReachProxy(action, val);
       if (res.sessionId && window.AlpTerminal) {
         window.AlpTerminal.streamModal({
@@ -977,7 +1138,7 @@ const ScrapersPage = (() => {
             </div>
             <div class="scr-field">
               <label>Scrapers Base Folder on RDP</label>
-              <input id="scr-rdp-basedir" class="scr-input" type="text" value="${esc(r.baseDir || 'C:\\ZkStatTion\\Scrapers')}" />
+              <input id="scr-rdp-basedir" class="scr-input" type="text" value="${esc(r.baseDir || 'C:\\Outlawz\\Scrapers')}" />
             </div>
             <div class="scr-field">
               <label>VPS Panel Callback URL</label>
@@ -1014,7 +1175,7 @@ const ScrapersPage = (() => {
       port: Number(document.getElementById('scr-rdp-port')?.value || 22),
       username: (document.getElementById('scr-rdp-user')?.value || 'Administrator').trim(),
       password: (document.getElementById('scr-rdp-pass')?.value || '').trim(),
-      baseDir: (document.getElementById('scr-rdp-basedir')?.value || 'C:\\ZkStatTion\\Scrapers').trim(),
+      baseDir: (document.getElementById('scr-rdp-basedir')?.value || 'C:\\Outlawz\\Scrapers').trim(),
       panelUrl: (document.getElementById('scr-rdp-panelurl')?.value || window.location.origin).trim(),
       repoUrl: (document.getElementById('scr-rdp-repo')?.value || '').trim(),
     };
@@ -1026,7 +1187,7 @@ const ScrapersPage = (() => {
       const res = await window.ALPApi.saveScraperRdpConfig(payload);
       if (res.rdp) _state.rdp = res.rdp;
       _paintStatusCards();
-      window.ALPModal.closeModal?.();
+      window.ALPModal.hideModal?.();
       if (window.showToast) window.showToast('Windows RDP credentials saved', 'success');
     } catch (err) {
       if (window.showToast) window.showToast(err.message || 'Failed to save RDP settings', 'error');
@@ -1043,7 +1204,7 @@ const ScrapersPage = (() => {
       const saved = await window.ALPApi.saveScraperRdpConfig(payload);
       if (saved.rdp) _state.rdp = saved.rdp;
       _paintStatusCards();
-      window.ALPModal.closeModal?.();
+      window.ALPModal.hideModal?.();
       await runProvision(mode);
     } catch (err) {
       if (window.showToast) window.showToast(err.message || 'Could not start provisioning', 'error');
@@ -1112,7 +1273,7 @@ const ScrapersPage = (() => {
           <div class="scr-code-block">${esc(cmd)}</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary" onclick="ScrapersPage.copyText(${JSON.stringify(cmd).replace(/"/g, '&quot;')})">📋 Copy PowerShell Command</button>
-            <button type="button" class="btn btn-secondary" onclick="window.ALPModal.closeModal?.(); ScrapersPage.runProvision('${esc(retryMode)}')">🚀 I Ran It — Start Remote Setup Now</button>
+            <button type="button" class="btn btn-secondary" onclick="window.ALPModal.hideModal?.(); ScrapersPage.runProvision('${esc(retryMode)}')">🚀 I Ran It — Start Remote Setup Now</button>
           </div>
         </div>
       `,
@@ -1156,6 +1317,10 @@ const ScrapersPage = (() => {
     copyText,
     clearTerminal,
     launchLoginBrowser,
+    openRemoteBrowserModal,
+    sendBrowserText,
+    sendBrowserKey,
+    sendBrowserReload,
     openProxyModal,
     submitProxyAction,
     openRdpSetupModal,

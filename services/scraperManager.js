@@ -15,7 +15,7 @@ const { isSupabaseConfigured, getSupabase } = require('../database/supabase');
 const { getSession, sessionEmit } = require('./deploySession');
 const { createNotification } = require('./notification');
 
-const DEFAULT_BASE_DIR = 'C:\\ZkStatTion\\Scrapers';
+const DEFAULT_BASE_DIR = 'C:\\Outlawz\\Scrapers';
 const DEFAULT_RR_REPO = 'https://github.com/drzed19999-alt/rocketreach.co-scraper.git';
 
 let _io = null;
@@ -475,6 +475,18 @@ function broadcastToAdmins(event, payload) {
   } catch {}
 }
 
+function sendBrowserInput(actionPayload = {}) {
+  if (!_workerSocket || !_workerState.online) {
+    return false;
+  }
+  try {
+    _workerSocket.emit('worker:browser-input', actionPayload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function _applyWorkerTelemetry(data = {}) {
   _workerState.lastSeenAt = new Date().toISOString();
   if (data.hostname !== undefined) _workerState.hostname = String(data.hostname || '');
@@ -620,6 +632,11 @@ function attachSocketIo(io) {
       broadcastToAdmins('scraper:progress', evt);
     });
 
+    socket.on('worker:browser-frame', (frame = {}) => {
+      _workerState.lastSeenAt = new Date().toISOString();
+      broadcastToAdmins('scraper:browser-frame', frame);
+    });
+
     socket.on('worker:job-done', async (evt = {}) => {
       const { runId, sessionId, status = 'completed', summary, errorMessage, stats } = evt;
       _workerState.busy = false;
@@ -724,6 +741,7 @@ module.exports = {
   deleteRunById,
   getWorkerState,
   sendWorkerCommand,
+  sendBrowserInput,
   waitForWorkerOnline,
   broadcastToAdmins,
   attachSocketIo,

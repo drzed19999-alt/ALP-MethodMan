@@ -1025,6 +1025,10 @@ class ALPApi {
     return this._post('/api/scrapers/rocketreach/login', {});
   }
 
+  rocketReachBrowserInput(payload) {
+    return this._request('POST', '/api/scrapers/rocketreach/browser-input', payload, { silent: true });
+  }
+
   rocketReachProxy(action, proxy = '') {
     return this._post('/api/scrapers/rocketreach/proxy', { action, proxy });
   }

@@ -8,6 +8,7 @@ ALP VPS Admin Panel so zero inbound firewall ports are needed on the Windows RDP
 import json
 import os
 import platform
+import queue
 import socket
 import sys
 import threading
@@ -37,7 +38,7 @@ def load_config() -> dict:
     scraper_dir = (
         os.environ.get("ALP_SCRAPER_DIR")
         or cfg.get("scraper_dir")
-        or r"C:\ZkStatTion\Scrapers\rocketreach.co"
+        or r"C:\Outlawz\Scrapers\rocketreach.co"
     ).strip()
 
     if not panel_url or not worker_token:
@@ -66,6 +67,7 @@ class AlpRdpWorker:
         self.busy_action = None
         self.active_run_id = None
         self.stop_event = threading.Event()
+        self.browser_input_queue = queue.Queue(maxsize=100)
 
         self.sio = socketio.Client(
             reconnection=True,
@@ -182,8 +184,17 @@ class AlpRdpWorker:
                 emit_chal = lambda active, kind, msg: self.emit_safe(
                     "worker:challenge", {"sessionId": session_id, "active": active, "kind": kind, "message": msg}
                 )
+                emit_frame = lambda payload: self.emit_safe("worker:browser-frame", payload)
                 try:
-                    bridge.run_login_flow(self.scraper_dir, self.stop_event, emit_log, emit_chal, emit_step)
+                    bridge.run_login_flow(
+                        self.scraper_dir,
+                        self.stop_event,
+                        emit_log,
+                        emit_chal,
+                        emit_step,
+                        emit_frame=emit_frame,
+                        input_queue=self.browser_input_queue,
+                    )
                     telem = bridge.get_telemetry(self.scraper_dir)
                     self.emit_safe(
                         "worker:job-done",
@@ -266,8 +277,15 @@ class AlpRdpWorker:
                 emit_chal = lambda active, kind, msg: self.emit_safe(
                     "worker:challenge", {"active": active, "kind": kind, "message": msg}
                 )
+                emit_frame = lambda payload: self.emit_safe("worker:browser-frame", payload)
                 companies = bridge.preview_companies(
-                    self.scraper_dir, query, self.stop_event, emit_log, emit_chal
+                    self.scraper_dir,
+                    query,
+                    self.stop_event,
+                    emit_log,
+                    emit_chal,
+                    emit_frame=emit_frame,
+                    input_queue=self.browser_input_queue,
                 )
                 return {"ok": True, "companies": companies}
             except Exception as e:
@@ -304,6 +322,7 @@ class AlpRdpWorker:
                     "worker:challenge",
                     {"runId": run_id, "sessionId": session_id, "active": active, "kind": kind, "message": msg},
                 )
+                emit_frame = lambda payload: self.emit_safe("worker:browser-frame", payload)
 
                 def sync_cb(company_obj, rows_list, stats_obj):
                     self.emit_safe("worker:progress", {"runId": run_id, "stats": stats_obj})
@@ -320,6 +339,8 @@ class AlpRdpWorker:
                         emit_step=emit_step,
                         emit_challenge=emit_chal,
                         sync_progress=sync_cb,
+                        emit_frame=emit_frame,
+                        input_queue=self.browser_input_queue,
                     )
                     self.sync_run_http(
                         run_id,
@@ -367,6 +388,15 @@ class AlpRdpWorker:
         def on_job_stop(data):
             print("  [!] Stop signal received from ALP Panel — gracefully saving...")
             self.stop_event.set()
+            return {"ok": True}
+
+        @self.sio.on("worker:browser-input", namespace=ns)
+        def on_browser_input(data):
+            if isinstance(data, dict):
+                try:
+                    self.browser_input_queue.put_nowait(data)
+                except queue.Full:
+                    pass
             return {"ok": True}
 
     def start(self):
