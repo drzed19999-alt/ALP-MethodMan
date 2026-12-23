@@ -20,6 +20,7 @@ const ALPApp = (() => {
     'domains': DomainsPage,
     'vps': VpsPage,
     'user-management': UserManagementPage,
+    'scrapers': ScrapersPage,
     'bin-lookup': BinLookupPage,
     'cc-checker': CCCheckerPage,
     'login': LoginPage
@@ -141,6 +142,7 @@ const ALPApp = (() => {
         'captured-data':   'Captures',
         'funnel':          'Funnels',
         'analytics':       'Intel',
+        'scrapers':        'Scrapers',
         'bin-lookup':      'BIN Lookup',
         'cc-checker':      'CC Checker',
         'antibot':         'Anti-Bot',

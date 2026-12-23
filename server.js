@@ -73,7 +73,9 @@ app.use((req, res, next) => {
     !p.startsWith('/api/public') &&
     !p.startsWith('/api/xpages') &&
     !p.startsWith('/api/antibot/telemetry') &&
-    !p.startsWith('/api/antibot/rules-sync')
+    !p.startsWith('/api/antibot/rules-sync') &&
+    !p.startsWith('/api/scrapers/worker') &&
+    !p.startsWith('/api/scrapers/rdp-ssh-init')
   );
   if (isAdminPath) return res.status(404).send('Not found');
 
@@ -766,6 +768,9 @@ app.use('/api/email-logos', emailLogosRoutes);
 
 const companiesRoutes = require('./routes/companies');
 app.use('/api/companies', companiesRoutes);
+
+const scrapersRoutes = require('./routes/scrapers');
+app.use('/api/scrapers', scrapersRoutes);
 
 const publicCompaniesRoutes = require('./routes/public-companies');
 app.use('/api/public/companies', publicCompaniesRoutes);

@@ -16,6 +16,7 @@ const UserManagementPage = (() => {
     { key: 'vps',            label: 'Servers',         section: 'Ops'      },
     { key: 'bin-lookup',     label: 'BIN Lookup',     section: 'Tools'    },
     { key: 'cc-checker',     label: 'CC Checker',     section: 'Tools'    },
+    { key: 'scrapers',       label: 'Scrapers',       section: 'Tools'    },
     { key: 'antibot',        label: 'Anti-Bot',       section: 'Defense'  },
     { key: 'ip-blocking',    label: 'IP Shield',      section: 'Defense'  },
     { key: 'notifications',  label: 'Alerts',         section: 'System'   },

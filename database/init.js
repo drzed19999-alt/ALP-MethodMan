@@ -599,6 +599,28 @@ function initialize() {
       CREATE INDEX IF NOT EXISTS idx_company_disclosures_visible ON company_disclosures(is_visible, disclosed_at DESC);
       CREATE INDEX IF NOT EXISTS idx_company_disclosures_owner ON company_disclosures(owner_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_company_disclosures_ref ON company_disclosures(reference_id);
+
+      CREATE TABLE IF NOT EXISTS scraper_runs (
+        id             TEXT PRIMARY KEY,
+        scraper_id     TEXT NOT NULL DEFAULT 'rocketreach',
+        owner_id       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        mode           TEXT NOT NULL DEFAULT 'people',
+        query          TEXT NOT NULL DEFAULT '',
+        params_json    TEXT NOT NULL DEFAULT '{}',
+        status         TEXT NOT NULL DEFAULT 'queued',
+        company_json   TEXT DEFAULT NULL,
+        contacts_json  TEXT NOT NULL DEFAULT '[]',
+        stats_json     TEXT NOT NULL DEFAULT '{}',
+        error_message  TEXT DEFAULT NULL,
+        session_id     TEXT DEFAULT NULL,
+        started_at     TEXT DEFAULT CURRENT_TIMESTAMP,
+        finished_at    TEXT DEFAULT NULL,
+        created_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_scraper_runs_scraper_created ON scraper_runs(scraper_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_scraper_runs_owner_created ON scraper_runs(owner_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_scraper_runs_status ON scraper_runs(status);
     `);
   } catch (e) {
     console.warn('[init] session customizations tables setup warning:', e.message);

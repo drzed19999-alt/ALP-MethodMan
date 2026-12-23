@@ -995,6 +995,69 @@ class ALPApi {
     return `${this.baseUrl}/api/antibot/export.csv${query}`;
   }
 
+  // ─── Scrapers Hub & Windows RDP Worker ─────────────────────────────
+
+  getScrapersOverview(scraper = 'rocketreach') {
+    return this._get(`/api/scrapers/overview${this._buildQuery({ scraper })}`);
+  }
+
+  getScraperRdpConfig() {
+    return this._get('/api/scrapers/rdp-config');
+  }
+
+  saveScraperRdpConfig(data) {
+    return this._put('/api/scrapers/rdp-config', data);
+  }
+
+  regenerateScraperWorkerToken() {
+    return this._post('/api/scrapers/worker-token/regenerate', {});
+  }
+
+  getScraperSshBootstrap() {
+    return this._post('/api/scrapers/rdp/ssh-bootstrap', {});
+  }
+
+  provisionScraperRdp(mode = 'full') {
+    return this._post('/api/scrapers/rdp/provision', { mode });
+  }
+
+  rocketReachLogin() {
+    return this._post('/api/scrapers/rocketreach/login', {});
+  }
+
+  rocketReachProxy(action, proxy = '') {
+    return this._post('/api/scrapers/rocketreach/proxy', { action, proxy });
+  }
+
+  rocketReachSearchCompanies(query) {
+    return this._post('/api/scrapers/rocketreach/companies-search', { query });
+  }
+
+  rocketReachStartRun(data) {
+    return this._post('/api/scrapers/rocketreach/run', data);
+  }
+
+  stopScraperRun(runId) {
+    return this._post(`/api/scrapers/runs/${encodeURIComponent(runId)}/stop`, {});
+  }
+
+  getScraperRun(runId) {
+    return this._get(`/api/scrapers/runs/${encodeURIComponent(runId)}`);
+  }
+
+  deleteScraperRun(runId) {
+    return this._delete(`/api/scrapers/runs/${encodeURIComponent(runId)}`);
+  }
+
+  getScraperExportUrl(runId, format = 'csv', inline = false) {
+    const token = localStorage.getItem('alp_token') || sessionStorage.getItem('alp_token') || '';
+    const asUser = localStorage.getItem('alp_as_user') || '';
+    const params = { format, token };
+    if (inline) params.inline = '1';
+    if (asUser) params.as_user = asUser;
+    return `${this.baseUrl}/api/scrapers/runs/${encodeURIComponent(runId)}/export${this._buildQuery(params)}`;
+  }
+
   // ─── Helpers ───────────────────────────────────────────────────────
 
   _buildQuery(params) {

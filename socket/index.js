@@ -79,7 +79,16 @@ function setupSocket(server) {
 
   setupAdminNamespace(io, adminNsp);
 
-  console.log('✅ Socket.IO initialized with /tracker and /admin namespaces');
+  // ─── Scraper Worker Namespace (/scraper-worker) ────────────
+  // Outbound connection from Windows RDP Python Worker (token-authenticated)
+  try {
+    const scraperManager = require('../services/scraperManager');
+    scraperManager.attachSocketIo(io);
+  } catch (err) {
+    console.error('⚠️ Failed to initialize /scraper-worker namespace:', err.message);
+  }
+
+  console.log('✅ Socket.IO initialized with /tracker, /admin, and /scraper-worker namespaces');
   return io;
 }
 

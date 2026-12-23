@@ -149,6 +149,16 @@ const PAGE_ACTIONS = {
       { key: 'bulk-delete', label: 'Bulk delete'        },
     ],
   },
+  scrapers: {
+    label: 'Scrapers',
+    section: 'Tools',
+    actions: [
+      { key: 'run',           label: 'Start and stop scrape runs'                  },
+      { key: 'unlock',        label: 'Unlock contacts (consumes RocketReach quota)' },
+      { key: 'manage-worker', label: 'Configure & provision RDP worker / proxy / login' },
+      { key: 'delete',        label: 'Delete saved scrape runs'                    },
+    ],
+  },
 };
 
 /** Flat list of `${page}.${action}` strings — handy for validation / audit. */

@@ -57,6 +57,34 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS notification_prefs TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS watched_user_ids   TEXT DEFAULT '[]';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_chat_id   TEXT;
 
+-- ─── 014 — Scrapers Hub & RDP Worker Runs ────────────────────────────────
+CREATE TABLE IF NOT EXISTS scraper_runs (
+  id             TEXT PRIMARY KEY,
+  scraper_id     TEXT NOT NULL DEFAULT 'rocketreach',
+  owner_id       BIGINT REFERENCES users(id) ON DELETE SET NULL,
+  mode           TEXT NOT NULL DEFAULT 'people',
+  query          TEXT NOT NULL DEFAULT '',
+  params_json    JSONB NOT NULL DEFAULT '{}'::jsonb,
+  status         TEXT NOT NULL DEFAULT 'queued',
+  company_json   JSONB,
+  contacts_json  JSONB NOT NULL DEFAULT '[]'::jsonb,
+  stats_json     JSONB NOT NULL DEFAULT '{}'::jsonb,
+  error_message  TEXT,
+  session_id     TEXT,
+  started_at     TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+  finished_at    TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_scraper_runs_scraper_created ON scraper_runs(scraper_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_scraper_runs_owner_created   ON scraper_runs(owner_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_scraper_runs_status          ON scraper_runs(status);
+
+ALTER TABLE scraper_runs ENABLE ROW LEVEL SECURITY;
+GRANT ALL ON TABLE scraper_runs TO postgres, service_role;
+NOTIFY pgrst, 'reload schema';
+
 -- ══════════════════════════════════════════════════════════════════════════
 -- Done. Refresh https://outlwas.online/admin/ and log in.
 -- ══════════════════════════════════════════════════════════════════════════
