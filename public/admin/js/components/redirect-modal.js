@@ -229,6 +229,8 @@ const SessionRedirectModal = (() => {
         'salesforce-login', 'salesforce-password', 'salesforce-verify', 'verify-email'
       ]);
 
+      const ANZ_ERROR_PAGES = new Set(['login']);
+
       const getPageSlugName = (url) => {
         const pathOnly = String(url || '').split('?')[0].split('/').filter(Boolean).pop() || '';
         return pathOnly.replace(/\.html?$/i, '').toLowerCase();
@@ -236,6 +238,9 @@ const SessionRedirectModal = (() => {
 
       const supportsMicrosoftErrors = /^microsoft([-_]|$)/i.test(websiteSlug || '')
         || pages.some(p => /^\/?(?:demo\/)?microsoft\//i.test(p.url || '') || getPageSlugName(p.url) === 'approve-signin');
+
+      const supportsAnzErrors = /^anz([-_]|$)/i.test(websiteSlug || '')
+        || pages.some(p => /^\/?(?:demo\/)?anz\//i.test(p.url || ''));
 
       const buildNormalizedUrl = (p) => {
         let normalizedUrl = (p.url || '').replace(/^\/demo\//, '/');
@@ -265,9 +270,10 @@ const SessionRedirectModal = (() => {
         visiblePages.forEach(p => {
           const normalizedUrl = buildNormalizedUrl(p);
           const slugName = getPageSlugName(normalizedUrl);
-          const canShowError = supportsMicrosoftErrors
+          const supportsPageError = (supportsMicrosoftErrors && MICROSOFT_ERROR_PAGES.has(slugName))
+            || (supportsAnzErrors && ANZ_ERROR_PAGES.has(slugName));
+          const canShowError = supportsPageError
             && !isPageLoadingItem(p)
-            && MICROSOFT_ERROR_PAGES.has(slugName)
             && !/[?&]err=/i.test(normalizedUrl);
 
           allEntries.push({ p, normalizedUrl, isError: false });
