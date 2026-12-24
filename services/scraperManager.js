@@ -243,18 +243,41 @@ async function verifyWorkerToken(candidate) {
 
 // ─── One-Time Windows OpenSSH Bootstrap Tokens ──────────────────────────────
 
-function issueSshBootstrapToken(sshPort = 22) {
+function issueSshBootstrapToken(sshPort = 22, sessionId = null) {
   // Purge expired tokens
   const now = Date.now();
   for (const [k, v] of _bootstrapTokens.entries()) {
     if (v.expiresAt < now) _bootstrapTokens.delete(k);
   }
-  const token = crypto.randomBytes(20).toString('hex');
+  // Compact 12-char hex token keeps Win+R PowerShell command well below 259 chars
+  const token = crypto.randomBytes(6).toString('hex');
   _bootstrapTokens.set(token, {
     sshPort: parseInt(sshPort, 10) || 22,
+    sessionId: sessionId || null,
+    started: false,
+    lastStage: '',
     expiresAt: now + 30 * 60 * 1000, // 30 minutes
   });
   return token;
+}
+
+function recordSshBootstrapPing(token, stageMsg = '') {
+  const entry = getSshBootstrapMeta(token);
+  if (!entry) return false;
+  const msg = String(stageMsg || 'running').trim();
+  entry.started = true;
+  entry.lastStage = msg;
+  if (entry.sessionId) {
+    const sess = getSession(entry.sessionId);
+    if (sess) {
+      sessionEmit(sess, {
+        type: 'log',
+        message: `[Windows RDP] ${msg}`,
+        level: /^err/i.test(msg) ? 'warn' : 'ok',
+      });
+    }
+  }
+  return true;
 }
 
 function getSshBootstrapMeta(token) {
@@ -733,6 +756,7 @@ module.exports = {
   verifyWorkerToken,
   issueSshBootstrapToken,
   getSshBootstrapMeta,
+  recordSshBootstrapPing,
   computeStats,
   createRunRecord,
   updateRunRecord,

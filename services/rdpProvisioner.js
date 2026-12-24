@@ -124,8 +124,10 @@ function sftpWriteFiles(client, filesMap) {
  * Generate the one-time PowerShell script that installs & enables Windows OpenSSH Server
  * (`sshd`) + Firewall rule on a stock Windows Server / Windows 10/11 RDP.
  */
-function buildOpenSshInitScript({ sshPort = 22, panelOrigin = '' }) {
+function buildOpenSshInitScript({ sshPort = 22, panelOrigin = '', pingUrl = '' }) {
   const port = parseInt(sshPort, 10) || 22;
+  const safePing = String(pingUrl || '').replace(/"/g, '');
+  const scriptUrl = safePing ? safePing.replace(/\/ping$/, '') : '';
   return `# ============================================================================
 # ALP OutLaws — Windows RDP OpenSSH Activator (Run in Administrator PowerShell)
 # ============================================================================
@@ -133,62 +135,98 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+function Send-Ping($m) {
+  if ("${safePing}") {
+    try {
+      Invoke-WebRequest -Uri ("${safePing}?m=" + [uri]::EscapeDataString([string]$m)) -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch {}
+  }
+}
+
 Write-Host ""
 Write-Host "  [$] OUTLAWS ALP — Enabling Remote Management (OpenSSH Port ${port})..." -ForegroundColor Yellow
+Send-Ping "Bootstrap script started on $env:COMPUTERNAME"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
+  Send-Ping "Requesting Administrator elevation..."
+  $localPs = "$env:TEMP\\alp_sshd_init.ps1"
+  if (-not (Test-Path $localPs)) {
+    if ($PSCommandPath -and (Test-Path $PSCommandPath)) {
+      Copy-Item -Path $PSCommandPath -Destination $localPs -Force
+    } elseif ("${scriptUrl}") {
+      Invoke-WebRequest -Uri "${scriptUrl}" -OutFile $localPs -UseBasicParsing
+    }
+  }
+  if (Test-Path $localPs) {
+    Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"$localPs\`""
+    exit 0
+  }
+  Send-Ping "ERROR: PowerShell is not running as Administrator"
   Write-Host "  [!] Please run PowerShell as Administrator!" -ForegroundColor Red
   exit 1
 }
 
-# 1. Install OpenSSH Server (official Win32-OpenSSH MSI first for fast ~6s setup, Windows Capability fallback)
-$sshdSvc = Get-Service -Name sshd -ErrorAction SilentlyContinue
-if (-not $sshdSvc) {
-  Write-Host "  -> Downloading official Microsoft Win32-OpenSSH MSI..." -ForegroundColor Cyan
-  $installed = $false
+try {
+  # 1. Install OpenSSH Server (official Win32-OpenSSH MSI first for fast ~6s setup, Windows Capability fallback)
+  $sshdSvc = Get-Service -Name sshd -ErrorAction SilentlyContinue
+  if (-not $sshdSvc) {
+    Send-Ping "Downloading & installing Microsoft OpenSSH-Win64.msi..."
+    Write-Host "  -> Downloading official Microsoft Win32-OpenSSH MSI..." -ForegroundColor Cyan
+    $installed = $false
+    try {
+      $msi = "$env:TEMP\\OpenSSH-Win64.msi"
+      Invoke-WebRequest -Uri "https://github.com/PowerShell/Win32-OpenSSH/releases/latest/download/OpenSSH-Win64.msi" -OutFile $msi -UseBasicParsing
+      $proc = Start-Process msiexec.exe -ArgumentList "/i \`"$msi\`" /qn /norestart" -Wait -PassThru
+      Remove-Item $msi -Force -ErrorAction SilentlyContinue
+      if ($proc.ExitCode -eq 0 -and (Get-Service -Name sshd -ErrorAction SilentlyContinue)) {
+        $installed = $true
+      }
+    } catch {}
+    if (-not $installed) {
+      Send-Ping "MSI unavailable; installing Windows OpenSSH.Server capability..."
+      Write-Host "  -> Falling back to Windows OpenSSH Server capability..." -ForegroundColor Cyan
+      Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
+    }
+  }
+
+  # 2. Start sshd first so C:\\ProgramData\\ssh\\sshd_config is generated
+  Send-Ping "Starting sshd service & opening Firewall TCP port ${port}..."
+  Set-Service -Name sshd -StartupType Automatic
+  Start-Service sshd
+
+  if (${port} -ne 22) {
+    $cfgPath = "$env:ProgramData\\ssh\\sshd_config"
+    if (Test-Path $cfgPath) {
+      $raw = Get-Content $cfgPath -Raw
+      if ($raw -match '(?m)^#?Port\\s+\\d+') {
+        $raw = $raw -replace '(?m)^#?Port\\s+\\d+', "Port ${port}"
+      } else {
+        $raw = "Port ${port}\`r\`n" + $raw
+      }
+      Set-Content -Path $cfgPath -Value $raw -Encoding UTF8
+      Restart-Service sshd
+    }
+  }
+
+  # 3. Ensure Windows Firewall allows TCP ${port} across all profiles
+  try { & netsh.exe advfirewall firewall delete rule name="ALP-OpenSSH-${port}" 2>$null | Out-Null } catch {}
+  try { & netsh.exe advfirewall firewall add rule name="ALP-OpenSSH-${port}" dir=in action=allow protocol=TCP localport=${port} | Out-Null } catch {}
   try {
-    $msi = "$env:TEMP\\OpenSSH-Win64.msi"
-    Invoke-WebRequest -Uri "https://github.com/PowerShell/Win32-OpenSSH/releases/latest/download/OpenSSH-Win64.msi" -OutFile $msi -UseBasicParsing
-    $proc = Start-Process msiexec.exe -ArgumentList "/i \`"$msi\`" /qn /norestart" -Wait -PassThru
-    Remove-Item $msi -Force -ErrorAction SilentlyContinue
-    if ($proc.ExitCode -eq 0 -and (Get-Service -Name sshd -ErrorAction SilentlyContinue)) {
-      $installed = $true
-    }
+    $ruleName = "ALP-OpenSSH-Server-${port}"
+    Remove-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
+    New-NetFirewallRule -Name $ruleName -DisplayName "ALP OpenSSH Server (${port})" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -Profile Any -LocalPort ${port} | Out-Null
   } catch {}
-  if (-not $installed) {
-    Write-Host "  -> Falling back to Windows OpenSSH Server capability..." -ForegroundColor Cyan
-    Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
-  }
+
+  Send-Ping "OpenSSH Server is RUNNING on port ${port}!"
+  Write-Host ""
+  Write-Host "  [OK] OpenSSH Server is RUNNING on TCP port ${port}!" -ForegroundColor Green
+  Write-Host "  [->] Return to your ALP Panel (${panelOrigin || 'Scrapers Page'}) and click 'Setup & Provision RDP' now." -ForegroundColor Yellow
+  Write-Host ""
+} catch {
+  Send-Ping ("ERROR: " + $_.Exception.Message)
+  throw
 }
-
-# 2. Start sshd first so C:\\ProgramData\\ssh\\sshd_config is generated
-Set-Service -Name sshd -StartupType Automatic
-Start-Service sshd
-
-if (${port} -ne 22) {
-  $cfgPath = "$env:ProgramData\\ssh\\sshd_config"
-  if (Test-Path $cfgPath) {
-    $raw = Get-Content $cfgPath -Raw
-    if ($raw -match '(?m)^#?Port\\s+\\d+') {
-      $raw = $raw -replace '(?m)^#?Port\\s+\\d+', "Port ${port}"
-    } else {
-      $raw = "Port ${port}\`r\`n" + $raw
-    }
-    Set-Content -Path $cfgPath -Value $raw -Encoding UTF8
-    Restart-Service sshd
-  }
-}
-
-# 3. Ensure Windows Firewall allows TCP ${port} across all profiles
-$ruleName = "ALP-OpenSSH-Server-${port}"
-Remove-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
-New-NetFirewallRule -Name $ruleName -DisplayName "ALP OpenSSH Server (${port})" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -Profile Any -LocalPort ${port} | Out-Null
-
-Write-Host ""
-Write-Host "  [OK] OpenSSH Server is RUNNING on TCP port ${port}!" -ForegroundColor Green
-Write-Host "  [->] Return to your ALP Panel (${panelOrigin || 'Scrapers Page'}) and click 'Setup & Provision RDP' now." -ForegroundColor Yellow
-Write-Host ""
 `;
 }
 
@@ -273,38 +311,51 @@ function setXClipboard(disp, text) {
 }
 
 async function ensureLinuxFreeRdpTools(session) {
-  const probeCmd = 'rdp=$(command -v xfreerdp3 || command -v xfreerdp || true); echo "RDP=$rdp"; command -v Xvfb || true; command -v xdotool || true; command -v xclip || true';
+  const probeCmd = 'rdp=$(command -v xfreerdp3 || command -v xfreerdp || true); echo "RDP=$rdp"; command -v Xvfb || true; command -v xdotool || true; command -v xclip || true; command -v openbox || true';
   let check = await execLocal('bash', ['-c', probeCmd]);
-  const hasTools = () => {
+  const parseState = () => {
     const out = check.stdout;
     const rdpMatch = out.match(/^RDP=(.+)$/m);
     const rdpBin = rdpMatch ? rdpMatch[1].trim() : '';
     const hasXvfb = /\/Xvfb\b/.test(out);
     const hasXdo = /\/xdotool\b/.test(out);
     const hasXclip = /\/xclip\b/.test(out);
-    return { ok: !!(rdpBin && hasXvfb && hasXdo && hasXclip), rdpBin };
+    const hasOpenbox = /\/openbox\b/.test(out);
+    return {
+      ok: !!(rdpBin && hasXvfb && hasXdo && hasXclip && hasOpenbox),
+      onlyOpenboxMissing: !!(rdpBin && hasXvfb && hasXdo && hasXclip && !hasOpenbox),
+      rdpBin,
+    };
   };
 
-  let state = hasTools();
+  let state = parseState();
   if (!state.ok) {
-    sessionEmit(session, { type: 'log', message: '-> Installing FreeRDP & Xvfb tools on VPS for zero-touch Port 3389 bootstrap…', level: 'cmd' });
-    await runBashStream(
-      'export DEBIAN_FRONTEND=noninteractive; apt-get update -y && (apt-get install -y freerdp3-x11 xvfb xdotool xclip x11-utils || apt-get install -y freerdp2-x11 xvfb xdotool xclip x11-utils)',
-      session
-    );
+    if (state.onlyOpenboxMissing) {
+      sessionEmit(session, { type: 'log', message: '-> Installing openbox X11 window manager on VPS for RDP focus control…', level: 'cmd' });
+      await runBashStream(
+        'export DEBIAN_FRONTEND=noninteractive; apt-get install -y --no-install-recommends openbox || (apt-get update -y && apt-get install -y --no-install-recommends openbox)',
+        session
+      );
+    } else {
+      sessionEmit(session, { type: 'log', message: '-> Installing FreeRDP, Openbox & Xvfb tools on VPS for zero-touch Port 3389 bootstrap…', level: 'cmd' });
+      await runBashStream(
+        'export DEBIAN_FRONTEND=noninteractive; apt-get update -y && (apt-get install -y freerdp3-x11 xvfb xdotool xclip x11-utils openbox || apt-get install -y freerdp2-x11 xvfb xdotool xclip x11-utils openbox)',
+        session
+      );
+    }
     check = await execLocal('bash', ['-c', probeCmd]);
-    state = hasTools();
+    state = parseState();
   }
 
   if (!state.ok) {
-    throw new Error('Could not locate xfreerdp/xfreerdp3, Xvfb, xdotool, or xclip on the Linux VPS.');
+    throw new Error('Could not locate xfreerdp/xfreerdp3, Xvfb, openbox, xdotool, or xclip on the Linux VPS.');
   }
   return state.rdpBin;
 }
 
 /**
- * Automatically log into a stock Windows RDP via TCP Port 3389 (headless Xvfb + FreeRDP),
- * run the official OpenSSH setup script silently via shared /drive:alp + clipboard fallback,
+ * Automatically log into a stock Windows RDP via TCP Port 3389 (headless Xvfb + Openbox + FreeRDP),
+ * run the official OpenSSH setup script via shared /drive:alp + short HTTPS URL + Start-Menu fallback,
  * and poll until SSH Port `cfg.port` opens.
  */
 async function bootstrapOpenSshViaRdp3389({ cfg, panelOrigin, session }) {
@@ -314,36 +365,44 @@ async function bootstrapOpenSshViaRdp3389({ cfg, panelOrigin, session }) {
 
   const rdpBin = await ensureLinuxFreeRdpTools(session);
   const sshPort = parseInt(cfg.port, 10) || 22;
-  const token = scraperManager.issueSshBootstrapToken(sshPort);
+  const token = scraperManager.issueSshBootstrapToken(sshPort, session?.id);
+  const tokenMeta = scraperManager.getSshBootstrapMeta(token);
   const cleanOrigin = String(panelOrigin || '').replace(/\/+$/, '');
   const bootstrapUrl = `${cleanOrigin}/api/scrapers/rdp-ssh-init/${token}`;
+  const pingUrl = `${bootstrapUrl}/ping`;
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alp_rdp_init_'));
-  const psScript = buildOpenSshInitScript({ sshPort, panelOrigin: cleanOrigin });
-  fs.writeFileSync(path.join(tmpDir, 'init.ps1'), psScript, 'utf8');
+  const psScript = buildOpenSshInitScript({ sshPort, panelOrigin: cleanOrigin, pingUrl });
+  fs.writeFileSync(path.join(tmpDir, 'i.ps1'), psScript, 'utf8');
   fs.writeFileSync(
-    path.join(tmpDir, 'init.cmd'),
-    '@echo off\r\npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0init.ps1"\r\n',
+    path.join(tmpDir, 'i.cmd'),
+    '@echo off\r\ncopy /Y "%~dp0i.ps1" "%TEMP%\\alp_sshd_init.ps1" >nul 2>&1\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%TEMP%\\alp_sshd_init.ps1"\r\n',
     'utf8'
   );
 
   const disp = findFreeXDisplay();
   const xEnv = { ...process.env, DISPLAY: `:${disp}` };
-  const clipCmd = `powershell -NoP -Ep Bypass -W Hidden -C "if(Test-Path '\\\\tsclient\\alp\\init.ps1'){& '\\\\tsclient\\alp\\init.ps1'}else{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;irm '${bootstrapUrl}'|iex}"`;
+  // Short commands (< 170 chars) so Windows Win+R 259-char limit never truncates
+  const driveCmd = '\\\\tsclient\\alp\\i.cmd';
+  const httpsCmd = `powershell -NoP -Ep Bypass -W Hidden -C "[Net.ServicePointManager]::SecurityProtocol=3072;irm '${bootstrapUrl}'|iex"`;
 
   let xvfbProc = null;
+  let openboxProc = null;
   let rdpProc = null;
   let authError = null;
   let rdpExited = false;
 
   try {
-    sessionEmit(session, { type: 'log', message: `-> Starting virtual display :${disp} & connecting to ${cfg.host}:3389…`, level: 'cmd' });
+    sessionEmit(session, { type: 'log', message: `-> Starting virtual display :${disp} (Xvfb + Openbox) & connecting to ${cfg.host}:3389…`, level: 'cmd' });
     xvfbProc = spawn('Xvfb', [`:${disp}`, '-screen', '0', '1280x800x24', '-nolisten', 'tcp'], {
       stdio: 'ignore',
     });
-    await sleep(1200);
+    await sleep(1000);
 
-    await setXClipboard(disp, clipCmd);
+    openboxProc = spawn('openbox', [], { env: xEnv, stdio: 'ignore' });
+    await sleep(700);
+
+    await setXClipboard(disp, driveCmd);
 
     const rdpArgs = [
       `/v:${cfg.host}:3389`,
@@ -351,6 +410,8 @@ async function bootstrapOpenSshViaRdp3389({ cfg, panelOrigin, session }) {
       `/p:${cfg.password}`,
       '/cert:ignore',
       '/size:1280x800',
+      '-decorations',
+      '+grab-keyboard',
       '/bpp:16',
       '+clipboard',
       `/drive:alp,${tmpDir}`,
@@ -375,7 +436,7 @@ async function bootstrapOpenSshViaRdp3389({ cfg, panelOrigin, session }) {
     for (let i = 0; i < 25; i++) {
       if (authError) throw new Error(authError);
       if (rdpExited) break;
-      const res = await execLocal('xdotool', ['search', '--onlyvisible', '--name', '.'], { env: xEnv });
+      const res = await execLocal('xdotool', ['search', '--onlyvisible', '--name', '.'], { env: xEnv, timeout: 4000 });
       const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean);
       if (lines.length > 0) {
         wid = lines[lines.length - 1];
@@ -390,37 +451,67 @@ async function bootstrapOpenSshViaRdp3389({ cfg, panelOrigin, session }) {
     }
 
     sessionEmit(session, { type: 'log', message: '✓ Logged into Windows RDP desktop session — waiting 10s for shell initialization…', level: 'ok' });
-    await sleep(10000);
+    await sleep(4000);
+    // Clear any Windows Legal Notice dialog if present, then let desktop finish loading
+    await execLocal('xdotool', ['mousemove', '640', '400', 'click', '1'], { env: xEnv, timeout: 4000 });
+    await execLocal('xdotool', ['key', '--clearmodifiers', 'Return'], { env: xEnv, timeout: 4000 });
+    await sleep(6000);
     if (authError) throw new Error(authError);
 
-    const sendRunTrigger = async (attempt) => {
-      sessionEmit(session, {
-        type: 'log',
-        message: `-> Dispatching OpenSSH installer inside RDP session (attempt ${attempt}, ${attempt % 2 === 1 ? 'clipboard' : 'drive share'})…`,
-        level: 'info',
-      });
-      await execLocal('xdotool', ['windowfocus', '--sync', wid], { env: xEnv });
-      await execLocal('xdotool', ['mousemove', '--window', wid, '640', '400', 'click', '1'], { env: xEnv });
-      await sleep(400);
-      await execLocal('xdotool', ['key', '--clearmodifiers', 'Super_L+r'], { env: xEnv });
-      await sleep(1300);
-      await execLocal('xdotool', ['key', '--clearmodifiers', 'ctrl+a', 'BackSpace'], { env: xEnv });
+    const runStrategy = async (attempt) => {
+      // Real XTEST pointer move & click activates xfreerdp keyboard grab under Openbox
+      await execLocal('xdotool', ['mousemove', '640', '400', 'click', '1'], { env: xEnv, timeout: 4000 });
+      await sleep(300);
 
-      if (attempt % 2 === 1) {
-        await setXClipboard(disp, clipCmd);
-        await sleep(200);
-        await execLocal('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: xEnv });
+      if (attempt === 1) {
+        sessionEmit(session, { type: 'log', message: '-> Dispatching OpenSSH installer (Attempt 1: Win+R via RDP drive share)…', level: 'info' });
+        await setXClipboard(disp, driveCmd);
+        await sleep(300);
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'Super_L+r'], { env: xEnv, timeout: 4000 });
+        await sleep(1400);
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'BackSpace'], { env: xEnv, timeout: 4000 });
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: xEnv, timeout: 4000 });
+        await sleep(400);
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'Return'], { env: xEnv, timeout: 4000 });
+        await sleep(2200);
+        if (!tokenMeta?.started) {
+          await execLocal('xdotool', ['key', '--clearmodifiers', 'alt+y'], { env: xEnv, timeout: 4000 });
+        }
+      } else if (attempt === 2) {
+        sessionEmit(session, { type: 'log', message: '-> Dispatching OpenSSH installer (Attempt 2: Win+R via short HTTPS command)…', level: 'info' });
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'Escape'], { env: xEnv, timeout: 4000 });
+        await sleep(400);
+        await setXClipboard(disp, httpsCmd);
+        await sleep(300);
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'Super_L+r'], { env: xEnv, timeout: 4000 });
+        await sleep(1400);
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'BackSpace'], { env: xEnv, timeout: 4000 });
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'ctrl+v'], { env: xEnv, timeout: 4000 });
+        await sleep(400);
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'Return'], { env: xEnv, timeout: 4000 });
+        await sleep(2200);
+        if (!tokenMeta?.started) {
+          await execLocal('xdotool', ['key', '--clearmodifiers', 'alt+y'], { env: xEnv, timeout: 4000 });
+        }
       } else {
-        await execLocal('xdotool', ['type', '--clearmodifiers', '--delay', '45', '\\\\tsclient\\alp\\init.cmd'], { env: xEnv });
+        sessionEmit(session, { type: 'log', message: '-> Dispatching OpenSSH installer (Attempt 3: Start Menu → PowerShell)…', level: 'info' });
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'Escape'], { env: xEnv, timeout: 4000 });
+        await sleep(500);
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'ctrl+Escape'], { env: xEnv, timeout: 4000 });
+        await sleep(1600);
+        await execLocal('xdotool', ['type', '--clearmodifiers', '--delay', '55', 'powershell'], { env: xEnv, timeout: 6000 });
+        await sleep(1500);
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'Return'], { env: xEnv, timeout: 4000 });
+        await sleep(3500);
+        const psLine = 'copy \\\\tsclient\\alp\\i.ps1 $env:TEMP\\i.ps1; powershell -ep bypass $env:TEMP\\i.ps1';
+        await execLocal('xdotool', ['type', '--clearmodifiers', '--delay', '40', psLine], { env: xEnv, timeout: 10000 });
+        await execLocal('xdotool', ['key', '--clearmodifiers', 'Return'], { env: xEnv, timeout: 4000 });
       }
-
-      await sleep(500);
-      await execLocal('xdotool', ['key', '--clearmodifiers', 'Return'], { env: xEnv });
     };
 
     const startedAt = Date.now();
     let triggerCount = 0;
-    const maxWaitMs = 95000;
+    const maxWaitMs = 110000;
 
     while ((Date.now() - startedAt) < maxWaitMs) {
       if (authError) throw new Error(authError);
@@ -428,13 +519,13 @@ async function bootstrapOpenSshViaRdp3389({ cfg, panelOrigin, session }) {
 
       if (triggerCount === 0) {
         triggerCount = 1;
-        await sendRunTrigger(1);
-      } else if (triggerCount === 1 && elapsed >= 24000) {
+        await runStrategy(1);
+      } else if (triggerCount === 1 && elapsed >= 20000 && !tokenMeta?.started) {
         triggerCount = 2;
-        await sendRunTrigger(2);
-      } else if (triggerCount === 2 && elapsed >= 48000) {
+        await runStrategy(2);
+      } else if (triggerCount === 2 && elapsed >= 40000 && !tokenMeta?.started) {
         triggerCount = 3;
-        await sendRunTrigger(3);
+        await runStrategy(3);
       }
 
       const probe = await probeTcpPort(cfg.host, sshPort, 2000);
@@ -445,10 +536,13 @@ async function bootstrapOpenSshViaRdp3389({ cfg, panelOrigin, session }) {
       await sleep(2500);
     }
 
-    throw new Error(`OpenSSH port ${sshPort} did not open within 95s after Port 3389 bootstrap. Verify the Windows account has Administrator privileges and try again.`);
+    throw new Error(`OpenSSH port ${sshPort} did not open within 110s after Port 3389 bootstrap. Check RDP desktop or firewall settings and try again.`);
   } finally {
     if (rdpProc && !rdpExited) {
       try { rdpProc.kill('SIGTERM'); } catch {}
+    }
+    if (openboxProc) {
+      try { openboxProc.kill('SIGTERM'); } catch {}
     }
     if (xvfbProc) {
       try { xvfbProc.kill('SIGTERM'); } catch {}

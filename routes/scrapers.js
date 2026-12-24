@@ -58,12 +58,22 @@ router.get('/rdp-ssh-init/:token', (req, res) => {
   if (!meta) {
     return res.status(404).type('text/plain').send('Write-Host "Bootstrap token expired or invalid. Generate a new command from the ALP Panel." -ForegroundColor Red');
   }
+  const origin = inferPanelOrigin(req).replace(/\/+$/, '');
   const script = rdpProvisioner.buildOpenSshInitScript({
     sshPort: meta.sshPort,
-    panelOrigin: inferPanelOrigin(req),
+    panelOrigin: origin,
+    pingUrl: origin ? `${origin}/api/scrapers/rdp-ssh-init/${req.params.token}/ping` : '',
   });
   res.setHeader('Cache-Control', 'no-store');
   res.type('text/plain; charset=utf-8').send(script);
+});
+
+// ─── GET /api/scrapers/rdp-ssh-init/:token/ping ─────────────────────────────
+// Live progress callback sent by Windows RDP during Port 3389 OpenSSH bootstrap
+router.get('/rdp-ssh-init/:token/ping', (req, res) => {
+  scraperManager.recordSshBootstrapPing(req.params.token, String(req.query.m || 'running'));
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('text/plain').send('ok');
 });
 
 // ─── POST /api/scrapers/worker/sync-run ─────────────────────────────────────
