@@ -252,15 +252,27 @@ body.mobile-nav-open {
   justify-content: center;
   flex: 1;
 }
+.rubik-puddles-regular {
+  font-family: "Rubik Puddles", system-ui;
+  font-weight: 400;
+  font-style: normal;
+}
+
 .sidebar-logo-text {
-  font-size: 16px;
+  font-family: "Rubik Puddles", system-ui;
+  font-weight: 400;
+  font-style: normal;
+  font-size: 20px;
+  line-height: 1.1;
   letter-spacing: 1px;
-  font-weight: 800;
+  white-space: nowrap;
   text-transform: uppercase;
-  background: var(--gradient-primary);
+  color: #D4AF37;
+  background: linear-gradient(135deg, #F5D76E 0%, #D4AF37 55%, #B8962E 100%);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 6px rgba(212, 175, 55, 0.35));
 }
 
 .sidebar-logo-badge {

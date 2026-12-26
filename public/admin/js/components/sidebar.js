@@ -141,7 +141,7 @@ const ALPSidebar = (() => {
       <div class="sidebar-logo">
         <div class="sidebar-logo-icon">${ICONS.logo}</div>
         <div class="sidebar-logo-text-wrap">
-          <div class="sidebar-logo-text">OutLaws</div>
+          <div class="sidebar-logo-text rubik-puddles-regular">OutLaws</div>
         </div>
         <button class="sidebar-collapse-btn" id="sidebar-collapse-btn"
                 type="button"
