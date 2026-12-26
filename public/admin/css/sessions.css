@@ -812,7 +812,11 @@
   }
   .holo-particle,
   .holo-ripple,
-  .holo-blip-spike {
+  .holo-blip-spike,
+  .holo-arrival-pulse,
+  .holo-arrival-dot,
+  .holo-arrival-ring,
+  .holo-arrival-spike {
     opacity: 0 !important;
   }
 }
@@ -1336,6 +1340,184 @@
   font-weight: 600;
   color: var(--sonar-color);
   letter-spacing: 0.3px;
+}
+
+/* ── Flat Telemetry (Tracker Health + Last Session) ─────── */
+.sonar-telemetry {
+  min-height: 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+}
+
+.sonar-conn-status {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  letter-spacing: 0.2px;
+}
+.sonar-conn-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--sonar-color);
+  box-shadow: 0 0 6px rgba(var(--sonar-rgb), 0.75);
+}
+.sonar-conn-status.is-warn {
+  color: #fbbf24;
+}
+.sonar-conn-status.is-warn .sonar-conn-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
+}
+.sonar-conn-status.is-err {
+  color: #f87171;
+}
+.sonar-conn-status.is-err .sonar-conn-dot {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.7);
+}
+[data-theme='light'] .sonar-conn-status.is-warn {
+  color: #b45309;
+}
+[data-theme='light'] .sonar-conn-status.is-err {
+  color: #dc2626;
+}
+
+.sonar-last-session {
+  margin: 0;
+  font-family: 'Inter', sans-serif;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* ── Real Visitor Arrival Moment (3D pulse + target spike) ─ */
+.holo-arrival-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.75px solid #a7f3d0;
+  box-shadow: 0 0 18px rgba(var(--sonar-rgb), 0.8), inset 0 0 14px rgba(var(--sonar-rgb), 0.35);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.holo-arrival-target {
+  position: absolute;
+  width: 0;
+  height: 0;
+  transform-style: preserve-3d;
+  pointer-events: none;
+}
+
+.holo-arrival-dot {
+  position: absolute;
+  left: -5px;
+  top: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ecfdf5;
+  box-shadow: 0 0 12px #34d399, 0 0 22px rgba(var(--sonar-rgb), 0.95);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.holo-arrival-ring {
+  position: absolute;
+  left: -16px;
+  top: -16px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1.5px solid #6ee7b7;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.holo-arrival-spike {
+  position: absolute;
+  left: -2px;
+  bottom: 0;
+  width: 4px;
+  height: 56px;
+  transform-origin: 50% 100%;
+  border-radius: 2px;
+  background: linear-gradient(
+    to top,
+    #ecfdf5 0%,
+    #34d399 42%,
+    rgba(var(--sonar-rgb), 0) 100%
+  );
+  opacity: 0;
+  transform: rotateX(-90deg) scaleY(0.08);
+  will-change: transform, opacity;
+}
+.holo-arrival-spike-cross {
+  transform: rotateZ(90deg) rotateX(-90deg) scaleY(0.08);
+}
+
+.sessions-empty-hud.is-arriving {
+  animation: holo-arrival-exit 0.68s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+.sessions-empty-hud.is-arriving .holo-arrival-pulse {
+  animation: holo-arrival-dish-pulse 0.62s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.sessions-empty-hud.is-arriving .holo-arrival-dot {
+  animation: holo-arrival-dot-in 0.62s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.sessions-empty-hud.is-arriving .holo-arrival-ring {
+  animation: holo-arrival-ring-out 0.58s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.sessions-empty-hud.is-arriving .holo-arrival-spike {
+  animation: holo-arrival-spike-up 0.62s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.sessions-empty-hud.is-arriving .holo-arrival-spike-cross {
+  animation: holo-arrival-spike-cross-up 0.62s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes holo-arrival-exit {
+  0%   { opacity: 1; transform: scale3d(1, 1, 1); }
+  68%  { opacity: 1; transform: scale3d(1.015, 1.015, 1); }
+  100% { opacity: 0; transform: scale3d(0.97, 0.97, 1); }
+}
+@keyframes holo-arrival-dish-pulse {
+  0%   { opacity: 0.95; transform: scale3d(0.08, 0.08, 1); }
+  65%  { opacity: 0.55; }
+  100% { opacity: 0;    transform: scale3d(1.08, 1.08, 1); }
+}
+@keyframes holo-arrival-dot-in {
+  0%   { opacity: 0; transform: scale3d(0.3, 0.3, 1); }
+  22%  { opacity: 1; transform: scale3d(1.45, 1.45, 1); }
+  80%  { opacity: 1; transform: scale3d(1.1, 1.1, 1); }
+  100% { opacity: 0; transform: scale3d(0.8, 0.8, 1); }
+}
+@keyframes holo-arrival-ring-out {
+  0%   { opacity: 0.95; transform: scale3d(0.25, 0.25, 1); }
+  100% { opacity: 0;    transform: scale3d(2.4, 2.4, 1); }
+}
+@keyframes holo-arrival-spike-up {
+  0%   { opacity: 0;    transform: rotateX(-90deg) scaleY(0.1); }
+  24%  { opacity: 1;    transform: rotateX(-90deg) scaleY(1.12); }
+  78%  { opacity: 0.92; transform: rotateX(-90deg) scaleY(0.96); }
+  100% { opacity: 0;    transform: rotateX(-90deg) scaleY(0.5); }
+}
+@keyframes holo-arrival-spike-cross-up {
+  0%   { opacity: 0;    transform: rotateZ(90deg) rotateX(-90deg) scaleY(0.1); }
+  24%  { opacity: 1;    transform: rotateZ(90deg) rotateX(-90deg) scaleY(1.12); }
+  78%  { opacity: 0.92; transform: rotateZ(90deg) rotateX(-90deg) scaleY(0.96); }
+  100% { opacity: 0;    transform: rotateZ(90deg) rotateX(-90deg) scaleY(0.5); }
 }
 
 .sonar-filtered-icon {

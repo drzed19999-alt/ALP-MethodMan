@@ -6,12 +6,24 @@
 const SessionsPage = (() => {
   let socketListeners = [];
   let refreshTimer = null;
+  let telemetryTimer = null;
+  let arrivalTimer = null;
   let holoCleanup = null;
   let allSessions = [];
   let isInitialLoading = true;
   let cachedWebsites = [];
   let countryCombo = null;
   let filters = { website: '', country: '', device: '', search: '', status: 'active', hasData: false };
+  let pendingHighlightIds = new Set();
+  let trackerHealth = {
+    scriptChecked: false,
+    scriptOk: false,
+    apiChecked: false,
+    apiOk: false,
+    checkedAt: null,
+    probeInFlight: false,
+    lastProbeAt: 0
+  };
   
   // Bulk selection state
   let isSelectMode = false;
@@ -172,7 +184,14 @@ const SessionsPage = (() => {
     function syncTabVisibility() {
       const hidden = Boolean(document.hidden);
       emptyEl.classList.toggle('is-tab-hidden', hidden);
-      if (hidden) resetTilt(true);
+      if (hidden) {
+        resetTilt(true);
+      } else {
+        updateSonarTelemetryDOM();
+        if (isRadarVisible() && Date.now() - (trackerHealth.lastProbeAt || 0) > 12000) {
+          probeTrackerScript(false);
+        }
+      }
     }
 
     function onMqChange() {
@@ -203,6 +222,126 @@ const SessionsPage = (() => {
       if (finePointerMq.removeEventListener) finePointerMq.removeEventListener('change', onMqChange);
       if (reducedMotionMq.removeEventListener) reducedMotionMq.removeEventListener('change', onMqChange);
     };
+  }
+
+  function parseSessionMs(s) {
+    const raw = s && (s.last_activity || s.started_at);
+    if (!raw) return NaN;
+    const d = (typeof SessionTemplates !== 'undefined' && SessionTemplates.parseDate)
+      ? SessionTemplates.parseDate(raw)
+      : new Date(raw);
+    return d ? d.getTime() : NaN;
+  }
+
+  function getLatestSessionMs() {
+    let maxMs = -Infinity;
+    for (let i = 0; i < allSessions.length; i++) {
+      const ms = parseSessionMs(allSessions[i]);
+      if (Number.isFinite(ms) && ms > maxMs) maxMs = ms;
+    }
+    return maxMs > 0 ? maxMs : null;
+  }
+
+  function formatCheckedAgo(ms) {
+    const secs = Math.max(1, Math.floor((Date.now() - ms) / 1000));
+    if (secs < 60) return `${secs}s ago`;
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return `${mins}m ago`;
+    return `${Math.floor(mins / 60)}h ago`;
+  }
+
+  function formatLastSessionAgo(ms) {
+    const secs = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (secs < 10) return 'Last session just now';
+    if (secs < 60) return `Last session ${secs}s ago`;
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return `Last session ${mins} min ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `Last session ${hrs} hr ago`;
+    const days = Math.floor(hrs / 24);
+    return `Last session ${days} day${days === 1 ? '' : 's'} ago`;
+  }
+
+  function isRadarVisible() {
+    const empty = document.getElementById('sessions-empty');
+    const radarView = document.getElementById('sessions-empty-radar');
+    return Boolean(
+      empty &&
+      radarView &&
+      empty.style.display !== 'none' &&
+      radarView.style.display !== 'none'
+    );
+  }
+
+  function cancelArrival() {
+    if (arrivalTimer) {
+      clearTimeout(arrivalTimer);
+      arrivalTimer = null;
+    }
+    const empty = document.getElementById('sessions-empty');
+    if (empty) empty.classList.remove('is-arriving');
+  }
+
+  function updateSonarTelemetryDOM() {
+    const connRow = document.getElementById('sonar-conn-status');
+    const connText = document.getElementById('sonar-conn-text');
+    const lastEl = document.getElementById('sonar-last-session');
+
+    if (connRow && connText) {
+      if (!trackerHealth.scriptChecked || !trackerHealth.apiChecked || !trackerHealth.checkedAt) {
+        connRow.style.display = 'none';
+      } else {
+        const socketOk = Boolean(window.ALPSocket && window.ALPSocket.connected);
+        const ago = formatCheckedAgo(trackerHealth.checkedAt);
+        let stateCls = 'is-ok';
+        let label = `Tracker connected · checked ${ago}`;
+        if (!trackerHealth.scriptOk || !trackerHealth.apiOk) {
+          stateCls = 'is-err';
+          label = `Tracker unreachable · checked ${ago}`;
+        } else if (!socketOk) {
+          stateCls = 'is-warn';
+          label = `Live stream reconnecting · checked ${ago}`;
+        }
+        connRow.className = `sonar-conn-status ${stateCls}`;
+        connText.textContent = label;
+        connRow.style.display = 'inline-flex';
+      }
+    }
+
+    if (lastEl) {
+      const latestMs = getLatestSessionMs();
+      if (!latestMs) {
+        lastEl.style.display = 'none';
+        lastEl.textContent = '';
+      } else {
+        lastEl.textContent = formatLastSessionAgo(latestMs);
+        lastEl.style.display = 'block';
+      }
+    }
+  }
+
+  async function probeTrackerScript(force = false) {
+    if (typeof fetch !== 'function') return;
+    if (!force && typeof document !== 'undefined' && document.hidden) return;
+    if (trackerHealth.probeInFlight) return;
+    if (!force && (Date.now() - trackerHealth.lastProbeAt) < 8000) return;
+
+    trackerHealth.probeInFlight = true;
+    try {
+      const res = await fetch('/tracker.js', { method: 'HEAD', cache: 'no-store' });
+      trackerHealth.scriptChecked = true;
+      trackerHealth.scriptOk = Boolean(res && res.ok);
+    } catch {
+      trackerHealth.scriptChecked = true;
+      trackerHealth.scriptOk = false;
+    } finally {
+      trackerHealth.lastProbeAt = Date.now();
+      trackerHealth.probeInFlight = false;
+      if (trackerHealth.apiChecked) {
+        trackerHealth.checkedAt = Date.now();
+      }
+      updateSonarTelemetryDOM();
+    }
   }
 
   // --- Render ---
@@ -352,6 +491,14 @@ const SessionsPage = (() => {
                           <span class="holo-blip-spike" style="animation-delay:-0.778s;"></span>
                           <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-0.778s;"></span>
                         </div>
+                        <!-- Real incoming session arrival pulse & bright target blip -->
+                        <span class="holo-arrival-pulse"></span>
+                        <div class="holo-arrival-target" style="left:66%;top:60%;">
+                          <span class="holo-arrival-ring"></span>
+                          <span class="holo-arrival-dot"></span>
+                          <span class="holo-arrival-spike"></span>
+                          <span class="holo-arrival-spike holo-arrival-spike-cross"></span>
+                        </div>
                       </div>
                     </div>
 
@@ -400,6 +547,13 @@ const SessionsPage = (() => {
               </div>
             </div>
             <p class="sonar-status-label">Listening for visitors…</p>
+            <div class="sonar-telemetry" aria-live="off">
+              <p class="sonar-conn-status is-ok" id="sonar-conn-status" style="display:none;">
+                <span class="sonar-conn-dot" aria-hidden="true"></span>
+                <span id="sonar-conn-text"></span>
+              </p>
+              <p class="sonar-last-session" id="sonar-last-session" style="display:none;"></p>
+            </div>
           </div>
 
           <!-- FILTERED view (sessions exist, hidden by active filters) -->
@@ -495,12 +649,32 @@ const SessionsPage = (() => {
   }
 
   // --- Render Sessions Grid ---
-  function renderSessionsGrid() {
+  function flushPendingHighlights() {
+    if (pendingHighlightIds.size === 0) return;
+    const ids = Array.from(pendingHighlightIds);
+    pendingHighlightIds.clear();
+    if (typeof requestAnimationFrame !== 'function') return;
+    requestAnimationFrame(() => {
+      ids.forEach(sid => {
+        const el = document.querySelector(`.session-card[data-session-id="${sid}"], .sess-row[data-sess-id="${sid}"]`);
+        if (el) {
+          el.classList.add('alp-new-row', 'is-new');
+          setTimeout(() => el.classList.remove('alp-new-row', 'is-new'), 2000);
+        }
+      });
+    });
+  }
+
+  function renderSessionsGrid(opts = {}) {
     const grid = document.getElementById('sessions-grid');
     const empty = document.getElementById('sessions-empty');
     const radarView = document.getElementById('sessions-empty-radar');
     const filteredView = document.getElementById('sessions-empty-filtered');
     if (!grid) return;
+
+    if (!opts.allowArrival && !opts.fromArrivalDone && arrivalTimer) {
+      cancelArrival();
+    }
 
     const filtered = getFilteredSessions();
     const activeCount = allSessions.filter(s => s.is_active).length;
@@ -516,6 +690,8 @@ const SessionsPage = (() => {
     }
 
     if (filtered.length === 0) {
+      cancelArrival();
+      pendingHighlightIds.clear();
       grid.innerHTML = '';
       grid.style.display = 'none';
       if (empty) {
@@ -531,10 +707,28 @@ const SessionsPage = (() => {
         empty.style.display = 'flex';
         if (radarView) radarView.style.display = isFilteredEmpty ? 'none' : 'flex';
         if (filteredView) filteredView.style.display = isFilteredEmpty ? 'flex' : 'none';
+        if (!isFilteredEmpty) updateSonarTelemetryDOM();
       }
       return;
     }
 
+    if (opts.arrivedId) pendingHighlightIds.add(opts.arrivedId);
+
+    if (opts.allowArrival) {
+      if (arrivalTimer) return;
+      const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      if (empty && isRadarVisible() && !reducedMotion && !document.hidden) {
+        empty.classList.add('is-arriving');
+        arrivalTimer = setTimeout(() => {
+          arrivalTimer = null;
+          if (empty) empty.classList.remove('is-arriving');
+          renderSessionsGrid({ fromArrivalDone: true });
+        }, 680);
+        return;
+      }
+    }
+
+    cancelArrival();
     if (empty) empty.style.display = 'none';
 
     if (sessionView === 'rows') {
@@ -571,12 +765,14 @@ const SessionsPage = (() => {
             <tbody>${rows}</tbody>
           </table>
         </div>`;
+      flushPendingHighlights();
       return;
     }
 
     grid.className = 'sessions-grid';
     grid.style.display = '';
     grid.innerHTML = filtered.map(s => SessionTemplates.renderSessionCard(s, selectedSessionIds, isSelectMode)).join('');
+    flushPendingHighlights();
   }
 
   function getFilteredSessions() {
@@ -683,16 +879,26 @@ const SessionsPage = (() => {
 
   // --- Data Loading ---
   async function loadSessions() {
+    const wasInitial = isInitialLoading;
+    probeTrackerScript(wasInitial);
     try {
       const data = await window.ALPApi.getSessions();
       allSessions = data.sessions || data || [];
+      trackerHealth.apiChecked = true;
+      trackerHealth.apiOk = true;
+      if (trackerHealth.scriptChecked) trackerHealth.checkedAt = Date.now();
       isInitialLoading = false;
-      renderSessionsGrid();
+      renderSessionsGrid({ allowArrival: !wasInitial });
+      updateSonarTelemetryDOM();
       populateFilters();
     } catch (err) {
       console.error('Failed to load sessions:', err);
+      trackerHealth.apiChecked = true;
+      trackerHealth.apiOk = false;
+      if (trackerHealth.scriptChecked) trackerHealth.checkedAt = Date.now();
       isInitialLoading = false;
       renderSessionsGrid();
+      updateSonarTelemetryDOM();
     }
   }
 
@@ -1142,18 +1348,13 @@ const SessionsPage = (() => {
     if (window.ALPSocket) {
       const onNewSession = (session) => {
         isInitialLoading = false;
+        if (trackerHealth.scriptChecked && trackerHealth.apiChecked) {
+          trackerHealth.checkedAt = Date.now();
+        }
         const exists = allSessions.find(s => s.id === session.id);
         if (!exists) {
           allSessions.unshift(session);
-          renderSessionsGrid();
-          // Fire the "new row" shimmer/drop animation once the DOM settles
-          requestAnimationFrame(() => {
-            const el = document.querySelector(`.session-card[data-session-id="${session.id}"], .sess-row[data-sess-id="${session.id}"]`);
-            if (el) {
-              el.classList.add('alp-new-row', 'is-new');
-              setTimeout(() => el.classList.remove('alp-new-row', 'is-new'), 2000);
-            }
-          });
+          renderSessionsGrid({ allowArrival: true, arrivedId: session.id });
         }
       };
       window.ALPSocket.on('admin:session:new', onNewSession);
@@ -1161,14 +1362,21 @@ const SessionsPage = (() => {
 
       const onSessionUpdate = (payload) => {
         isInitialLoading = false;
+        if (trackerHealth.scriptChecked && trackerHealth.apiChecked) {
+          trackerHealth.checkedAt = Date.now();
+        }
         // Polling sends the full sessions array; WebSocket sends a single object.
         if (Array.isArray(payload)) {
+          let addedId = null;
           payload.forEach(s => {
             const idx = allSessions.findIndex(x => x.id === s.id);
             if (idx >= 0) allSessions[idx] = { ...allSessions[idx], ...s };
-            else allSessions.unshift(s);
+            else {
+              allSessions.unshift(s);
+              if (!addedId) addedId = s.id;
+            }
           });
-          renderSessionsGrid();
+          renderSessionsGrid({ allowArrival: true, arrivedId: addedId || undefined });
           return;
         }
         const session = payload;
@@ -1180,13 +1388,14 @@ const SessionsPage = (() => {
           const nowActive = Boolean(allSessions[idx].is_active);
           const nowHasData = sessionHasData(allSessions[idx]);
           if (wasActive !== nowActive || (filters.hasData && hadData !== nowHasData)) {
-            renderSessionsGrid();
+            const arrived = (!wasActive && nowActive) || (filters.hasData && !hadData && nowHasData);
+            renderSessionsGrid({ allowArrival: arrived, arrivedId: arrived ? session.id : undefined });
           } else {
             updateSessionCardDOM(allSessions[idx]);
           }
         } else {
           allSessions.unshift(session);
-          renderSessionsGrid();
+          renderSessionsGrid({ allowArrival: true, arrivedId: session.id });
         }
       };
       window.ALPSocket.on('admin:session:update', onSessionUpdate);
@@ -1202,7 +1411,7 @@ const SessionsPage = (() => {
           // will arrive with is_active=1 and the session will reappear above.
           const idx = allSessions.findIndex(s => s.id === sid);
           if (idx >= 0) {
-            allSessions[idx] = { ...allSessions[idx], is_active: 0 };
+            allSessions[idx] = { ...allSessions[idx], is_active: 0, last_activity: new Date().toISOString() };
           }
           renderSessionsGrid();
         }, 500);
@@ -1213,18 +1422,42 @@ const SessionsPage = (() => {
       const onSessionsCleared = () => {
         allSessions = [];
         renderSessionsGrid();
+        updateSonarTelemetryDOM();
         window.showToast('All sessions have been cleared', 'info');
       };
       window.ALPSocket.on('admin:sessions:cleared', onSessionsCleared);
       socketListeners.push(['admin:sessions:cleared', onSessionsCleared]);
 
+      const onStatsTick = () => {
+        if (trackerHealth.scriptChecked && trackerHealth.apiChecked) {
+          trackerHealth.checkedAt = Date.now();
+        }
+        if (isRadarVisible()) updateSonarTelemetryDOM();
+      };
+      window.ALPSocket.on('admin:stats', onStatsTick);
+      socketListeners.push(['admin:stats', onStatsTick]);
+
+      const onDisconnect = () => {
+        if (isRadarVisible()) updateSonarTelemetryDOM();
+      };
+      window.ALPSocket.on('disconnect', onDisconnect);
+      socketListeners.push(['disconnect', onDisconnect]);
+
       const onConnect = () => {
         console.log('[SessionsPage] Socket connected/reconnected. Reloading sessions to sync.');
+        if (isRadarVisible()) updateSonarTelemetryDOM();
         loadSessions();
       };
       window.ALPSocket.on('connect', onConnect);
       socketListeners.push(['connect', onConnect]);
     }
+
+    // Live 1s elapsed-time ticker while radar is visible & tab active
+    telemetryTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && !document.hidden && isRadarVisible()) {
+        updateSonarTelemetryDOM();
+      }
+    }, 1000);
 
     // Auto-refresh fallback (safeguard)
     refreshTimer = setInterval(loadSessions, 12000);
@@ -1232,6 +1465,9 @@ const SessionsPage = (() => {
 
   function destroy() {
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+    if (telemetryTimer) { clearInterval(telemetryTimer); telemetryTimer = null; }
+    cancelArrival();
+    pendingHighlightIds.clear();
     if (holoCleanup) { holoCleanup(); holoCleanup = null; }
     if (window.ALPSocket) {
       socketListeners.forEach(([ev, fn]) => window.ALPSocket.off(ev, fn));
@@ -1244,6 +1480,15 @@ const SessionsPage = (() => {
     selectedSessionIds.clear();
     isSelectMode = false;
     filters = { website: '', country: '', device: '', search: '', status: 'active', hasData: false };
+    trackerHealth = {
+      scriptChecked: false,
+      scriptOk: false,
+      apiChecked: false,
+      apiOk: false,
+      checkedAt: null,
+      probeInFlight: false,
+      lastProbeAt: 0
+    };
   }
 
   return { render, init, destroy, loadSessions, showRedirectModal };

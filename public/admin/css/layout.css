@@ -252,6 +252,11 @@ body.mobile-nav-open {
   justify-content: center;
   flex: 1;
 }
+.special-elite-regular {
+  font-family: "Special Elite", system-ui;
+  font-weight: 400;
+  font-style: normal;
+}
 .rubik-puddles-regular {
   font-family: "Rubik Puddles", system-ui;
   font-weight: 400;
@@ -259,12 +264,13 @@ body.mobile-nav-open {
 }
 
 .sidebar-logo-text {
-  font-family: "Rubik Puddles", system-ui;
+  font-family: "Special Elite", system-ui;
   font-weight: 400;
   font-style: normal;
   font-size: 20px;
-  line-height: 1.1;
-  letter-spacing: 1px;
+  line-height: 1.15;
+  letter-spacing: 1.2px;
+  padding-top: 2px;
   white-space: nowrap;
   text-transform: uppercase;
   color: #D4AF37;
