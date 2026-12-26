@@ -6,6 +6,7 @@
 const SessionsPage = (() => {
   let socketListeners = [];
   let refreshTimer = null;
+  let holoCleanup = null;
   let allSessions = [];
   let isInitialLoading = true;
   let cachedWebsites = [];
@@ -43,6 +44,165 @@ const SessionsPage = (() => {
       lines.push(`<line class="${isMajor ? 'sonar-tick-major' : 'sonar-tick-minor'}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" />`);
     }
     return lines.join('');
+  }
+
+  function buildHoloParticlesHtml() {
+    const specs = [
+      { x: 22, y: 66, z: 10, dur: 3.8, del: -0.4, sz: 2.5 },
+      { x: 76, y: 62, z: -6, dur: 4.4, del: -1.9, sz: 2.0, desktopOnly: true },
+      { x: 35, y: 72, z: 22, dur: 3.5, del: -2.7, sz: 2.5 },
+      { x: 64, y: 70, z: 16, dur: 4.8, del: -0.9, sz: 2.0, desktopOnly: true },
+      { x: 48, y: 58, z: 30, dur: 3.3, del: -1.4, sz: 3.0 },
+      { x: 28, y: 52, z: -10, dur: 4.6, del: -3.2, sz: 2.0, desktopOnly: true },
+      { x: 71, y: 48, z: 14, dur: 3.9, del: -2.3, sz: 2.5 },
+      { x: 54, y: 76, z: 8,  dur: 5.0, del: -4.1, sz: 2.0, desktopOnly: true },
+      { x: 41, y: 63, z: 26, dur: 3.6, del: -0.7, sz: 2.5 },
+      { x: 82, y: 56, z: 4,  dur: 4.3, del: -2.9, sz: 2.0, desktopOnly: true },
+      { x: 18, y: 58, z: 6,  dur: 4.7, del: -1.6, sz: 2.0 },
+      { x: 59, y: 54, z: 28, dur: 3.4, del: -3.6, sz: 2.5, desktopOnly: true },
+      { x: 46, y: 68, z: 18, dur: 4.1, del: -2.1, sz: 2.5 },
+      { x: 67, y: 64, z: -4, dur: 4.9, del: -0.2, sz: 2.0, desktopOnly: true },
+      { x: 33, y: 46, z: 12, dur: 3.7, del: -3.9, sz: 2.0 },
+      { x: 52, y: 44, z: 34, dur: 4.2, del: -1.1, sz: 2.5, desktopOnly: true }
+    ];
+    return specs.map(p => (
+      `<span class="holo-particle${p.desktopOnly ? ' holo-particle--desktop' : ''}" ` +
+      `style="left:${p.x}%;top:${p.y}%;width:${p.sz}px;height:${p.sz}px;--p-z:${p.z}px;animation-duration:${p.dur}s;animation-delay:${p.del}s;"></span>`
+    )).join('');
+  }
+
+  function initHoloInteractions() {
+    if (holoCleanup) {
+      holoCleanup();
+      holoCleanup = null;
+    }
+
+    const emptyEl = document.getElementById('sessions-empty');
+    const radarEl = document.getElementById('sessions-empty-radar');
+    const stageEl = document.getElementById('holo-stage');
+    const pointerEl = document.getElementById('holo-pointer');
+    if (!emptyEl) return;
+
+    const finePointerMq = window.matchMedia
+      ? window.matchMedia('(hover: hover) and (pointer: fine) and (min-width: 769px)')
+      : { matches: false };
+    const reducedMotionMq = window.matchMedia
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : { matches: false };
+
+    let targetRx = 0;
+    let targetRy = 0;
+    let curRx = 0;
+    let curRy = 0;
+    let rafId = 0;
+
+    function stopRaf() {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    }
+
+    function canTilt() {
+      return Boolean(
+        pointerEl &&
+        stageEl &&
+        radarEl &&
+        finePointerMq.matches &&
+        !reducedMotionMq.matches &&
+        !document.hidden &&
+        emptyEl.style.display !== 'none' &&
+        radarEl.style.display !== 'none'
+      );
+    }
+
+    function stepTilt() {
+      rafId = 0;
+      if (!pointerEl || document.hidden || reducedMotionMq.matches || !finePointerMq.matches) {
+        curRx = 0;
+        curRy = 0;
+        if (pointerEl) pointerEl.style.transform = '';
+        return;
+      }
+      curRx += (targetRx - curRx) * 0.12;
+      curRy += (targetRy - curRy) * 0.12;
+      if (Math.abs(targetRx - curRx) < 0.02 && Math.abs(targetRy - curRy) < 0.02) {
+        curRx = targetRx;
+        curRy = targetRy;
+        pointerEl.style.transform = (curRx === 0 && curRy === 0)
+          ? ''
+          : `rotateX(${curRx.toFixed(2)}deg) rotateY(${curRy.toFixed(2)}deg)`;
+        return;
+      }
+      pointerEl.style.transform = `rotateX(${curRx.toFixed(2)}deg) rotateY(${curRy.toFixed(2)}deg)`;
+      rafId = requestAnimationFrame(stepTilt);
+    }
+
+    function resetTilt(immediate) {
+      targetRx = 0;
+      targetRy = 0;
+      if (immediate || !finePointerMq.matches || reducedMotionMq.matches || document.hidden) {
+        stopRaf();
+        curRx = 0;
+        curRy = 0;
+        if (pointerEl) pointerEl.style.transform = '';
+        return;
+      }
+      if (!rafId && (Math.abs(curRx) > 0.02 || Math.abs(curRy) > 0.02)) {
+        rafId = requestAnimationFrame(stepTilt);
+      }
+    }
+
+    function onPointerMove(e) {
+      if (!canTilt()) {
+        if (Math.abs(curRx) > 0.02 || Math.abs(curRy) > 0.02) resetTilt(true);
+        return;
+      }
+      const rect = stageEl.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const nx = Math.max(-1, Math.min(1, (e.clientX - cx) / 260));
+      const ny = Math.max(-1, Math.min(1, (e.clientY - cy) / 220));
+      targetRx = -ny * 5.5;
+      targetRy = nx * 6.5;
+      if (!rafId) rafId = requestAnimationFrame(stepTilt);
+    }
+
+    function syncTabVisibility() {
+      const hidden = Boolean(document.hidden);
+      emptyEl.classList.toggle('is-tab-hidden', hidden);
+      if (hidden) resetTilt(true);
+    }
+
+    function onMqChange() {
+      if (!finePointerMq.matches || reducedMotionMq.matches) {
+        resetTilt(true);
+      }
+    }
+
+    const onLeave = () => resetTilt(false);
+    const onBlur = () => resetTilt(false);
+
+    syncTabVisibility();
+    document.addEventListener('visibilitychange', syncTabVisibility);
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.addEventListener('mouseleave', onLeave);
+    window.addEventListener('blur', onBlur);
+    if (finePointerMq.addEventListener) finePointerMq.addEventListener('change', onMqChange);
+    if (reducedMotionMq.addEventListener) reducedMotionMq.addEventListener('change', onMqChange);
+
+    holoCleanup = () => {
+      stopRaf();
+      if (pointerEl) pointerEl.style.transform = '';
+      emptyEl.classList.remove('is-tab-hidden');
+      document.removeEventListener('visibilitychange', syncTabVisibility);
+      window.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('mouseleave', onLeave);
+      window.removeEventListener('blur', onBlur);
+      if (finePointerMq.removeEventListener) finePointerMq.removeEventListener('change', onMqChange);
+      if (reducedMotionMq.removeEventListener) reducedMotionMq.removeEventListener('change', onMqChange);
+    };
   }
 
   // --- Render ---
@@ -123,25 +283,120 @@ const SessionsPage = (() => {
         <div class="sessions-empty-hud" id="sessions-empty" role="status" aria-live="polite" style="display:none;">
           <!-- RADAR view (no sessions) -->
           <div class="sonar-view" id="sessions-empty-radar" style="display:none;">
-            <div class="sonar-dish" aria-hidden="true">
-              <svg class="sonar-svg" viewBox="0 0 240 240" focusable="false" aria-hidden="true">
-                <circle class="sonar-outer-ring" cx="120" cy="120" r="108" />
-                <circle class="sonar-range-ring" cx="120" cy="120" r="81" />
-                <circle class="sonar-range-ring" cx="120" cy="120" r="54" />
-                <circle class="sonar-range-ring" cx="120" cy="120" r="27" />
-                <line class="sonar-crosshair" x1="12" y1="120" x2="228" y2="120" />
-                <line class="sonar-crosshair" x1="120" y1="12" x2="120" y2="228" />
-                ${buildSonarTicksSvg()}
-                <circle class="sonar-origin" cx="120" cy="120" r="1.75" />
-              </svg>
-              <div class="sonar-inner">
-                <div class="sonar-rotor">
-                  <div class="sonar-cone"></div>
-                  <div class="sonar-beam"></div>
+            <div class="holo-stage" id="holo-stage" aria-hidden="true">
+              <div class="holo-float">
+                <div class="holo-pointer" id="holo-pointer">
+                  <div class="holo-table">
+                    <!-- Under-bezel soft glow & reflection (z = -28px) -->
+                    <div class="holo-z" style="transform:translateZ(-28px);">
+                      <div class="holo-enter holo-reflection" style="--enter-delay:200ms;">
+                        <svg class="sonar-svg" viewBox="0 0 240 240" focusable="false" aria-hidden="true">
+                          <circle class="holo-reflect-outer" cx="120" cy="120" r="112" />
+                          <circle class="holo-reflect-inner" cx="120" cy="120" r="88" />
+                        </svg>
+                      </div>
+                    </div>
+
+                    <!-- Stacked bezel depth rings (-16px .. 0px) for visible 3D rim thickness -->
+                    <div class="holo-bezel-stack">
+                      <div class="holo-z" style="transform:translateZ(-16px);"><div class="holo-enter holo-bezel-ring holo-bezel-d4" style="--enter-delay:220ms;"></div></div>
+                      <div class="holo-z" style="transform:translateZ(-12px);"><div class="holo-enter holo-bezel-ring holo-bezel-d3" style="--enter-delay:200ms;"></div></div>
+                      <div class="holo-z" style="transform:translateZ(-8px);"><div class="holo-enter holo-bezel-ring holo-bezel-d2" style="--enter-delay:180ms;"></div></div>
+                      <div class="holo-z" style="transform:translateZ(-4px);"><div class="holo-enter holo-bezel-ring holo-bezel-d1" style="--enter-delay:160ms;"></div></div>
+                      <div class="holo-z" style="transform:translateZ(0px);"><div class="holo-enter holo-bezel-ring holo-bezel-top" style="--enter-delay:140ms;"></div></div>
+                    </div>
+
+                    <!-- Floating range grid & crosshairs (z = +8px) -->
+                    <div class="holo-z" style="transform:translateZ(8px);">
+                      <div class="holo-enter holo-layer-fill" style="--enter-delay:80ms;">
+                        <svg class="sonar-svg" viewBox="0 0 240 240" focusable="false" aria-hidden="true">
+                          <circle class="sonar-outer-ring" cx="120" cy="120" r="108" />
+                          <circle class="sonar-range-ring" cx="120" cy="120" r="81" />
+                          <circle class="sonar-range-ring" cx="120" cy="120" r="54" />
+                          <circle class="sonar-range-ring" cx="120" cy="120" r="27" />
+                          <line class="sonar-crosshair" x1="12" y1="120" x2="228" y2="120" />
+                          <line class="sonar-crosshair" x1="120" y1="12" x2="120" y2="228" />
+                        </svg>
+                      </div>
+                    </div>
+
+                    <!-- Expanding center ripple rings (z = +12px) -->
+                    <div class="holo-z" style="transform:translateZ(12px);">
+                      <div class="holo-enter holo-layer-fill" style="--enter-delay:40ms;">
+                        <span class="holo-ripple"></span>
+                        <span class="holo-ripple holo-ripple-2"></span>
+                      </div>
+                    </div>
+
+                    <!-- Floating 4s sweep cone + glowing leading edge + 3 3D blip light spikes (z = +16px) -->
+                    <div class="holo-z" style="transform:translateZ(16px);">
+                      <div class="holo-dish-inner">
+                        <div class="holo-enter holo-layer-fill" style="--enter-delay:150ms;">
+                          <div class="sonar-rotor">
+                            <div class="sonar-cone"></div>
+                            <div class="sonar-beam"></div>
+                          </div>
+                        </div>
+                        <div class="holo-blip-anchor" style="left:67.80%;top:37.07%;">
+                          <span class="sonar-blip" style="animation-delay:-3.400s;"></span>
+                          <span class="holo-blip-spike" style="animation-delay:-3.400s;"></span>
+                          <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-3.400s;"></span>
+                        </div>
+                        <div class="holo-blip-anchor" style="left:59.06%;top:83.81%;">
+                          <span class="sonar-blip" style="animation-delay:-2.167s;"></span>
+                          <span class="holo-blip-spike" style="animation-delay:-2.167s;"></span>
+                          <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-2.167s;"></span>
+                        </div>
+                        <div class="holo-blip-anchor" style="left:23.69%;top:40.42%;">
+                          <span class="sonar-blip" style="animation-delay:-0.778s;"></span>
+                          <span class="holo-blip-spike" style="animation-delay:-0.778s;"></span>
+                          <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-0.778s;"></span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Floating counter-rotating outer compass tick ring (z = +24px) -->
+                    <div class="holo-z" style="transform:translateZ(24px);">
+                      <div class="holo-enter holo-layer-fill" style="--enter-delay:250ms;">
+                        <div class="holo-ticks-rotor">
+                          <svg class="sonar-svg" viewBox="0 0 240 240" focusable="false" aria-hidden="true">
+                            <circle class="holo-ticks-ring" cx="120" cy="120" r="108" />
+                            ${buildSonarTicksSvg()}
+                          </svg>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Two thin 3D orbit rings at contrasting angles with orbiting light beads -->
+                    <div class="holo-orbit-plane holo-orbit-plane-1">
+                      <div class="holo-enter holo-orbit-track" style="--enter-delay:280ms;">
+                        <div class="holo-orbit-spinner holo-orbit-spinner-1">
+                          <span class="holo-orbit-light"></span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="holo-orbit-plane holo-orbit-plane-2">
+                      <div class="holo-enter holo-orbit-track" style="--enter-delay:310ms;">
+                        <div class="holo-orbit-spinner holo-orbit-spinner-2">
+                          <span class="holo-orbit-light"></span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Center pulsing core & perpendicular (+Z) vertical light beam -->
+                    <div class="holo-z holo-core-wrap" style="transform:translateZ(17px);">
+                      <span class="holo-core-halo"></span>
+                      <span class="holo-core-dot"></span>
+                      <span class="holo-vbeam"></span>
+                      <span class="holo-vbeam holo-vbeam-cross"></span>
+                    </div>
+                  </div>
+
+                  <!-- Upward-drifting holographic particles (16 desktop / 8 mobile) -->
+                  <div class="holo-particles">
+                    ${buildHoloParticlesHtml()}
+                  </div>
                 </div>
-                <span class="sonar-blip" style="left:67.80%;top:37.07%;animation-delay:-3.400s;"></span>
-                <span class="sonar-blip" style="left:59.06%;top:83.81%;animation-delay:-2.167s;"></span>
-                <span class="sonar-blip" style="left:23.69%;top:40.42%;animation-delay:-0.778s;"></span>
               </div>
             </div>
             <p class="sonar-status-label">Listening for visitors…</p>
@@ -668,6 +923,8 @@ const SessionsPage = (() => {
       resetFiltersBtn.addEventListener('click', resetAllFilters);
     }
 
+    initHoloInteractions();
+
     const grid = document.getElementById('sessions-grid');
     if (grid) {
       grid.addEventListener('click', (e) => {
@@ -975,6 +1232,7 @@ const SessionsPage = (() => {
 
   function destroy() {
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+    if (holoCleanup) { holoCleanup(); holoCleanup = null; }
     if (window.ALPSocket) {
       socketListeners.forEach(([ev, fn]) => window.ALPSocket.off(ev, fn));
     }
