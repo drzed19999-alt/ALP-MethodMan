@@ -46,6 +46,8 @@
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: 0.6px rgba(184, 134, 11, 0.82);
+  paint-order: stroke fill;
   filter: drop-shadow(0 1px 1px rgba(154, 114, 9, 0.18));
 }
 [data-theme='light'] .header::after {

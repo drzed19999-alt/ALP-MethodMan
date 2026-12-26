@@ -1132,9 +1132,6 @@ const SessionDrawer = (() => {
                 </label>
               </div>
 
-              <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border-subtle); font-size:11px; color:var(--text-muted); text-align:center;">
-                Press <kbd style="background:var(--bg-tertiary); border:1px solid var(--border-primary); padding:2px 6px; border-radius:4px; font-family:var(--font-mono);">ESC</kbd> or click outside to close.
-              </div>
             </div>
           </div>
         `;
@@ -1219,13 +1216,8 @@ const SessionDrawer = (() => {
           _modalElements.stopBtn.style.color = '#f87171';
         }
 
-        // Close handlers
+        // Close handler (x button only)
         overlay.querySelector('#live-qr-modal-close').addEventListener('click', _closeModal);
-        overlay.addEventListener('click', (e) => { if (e.target === overlay) _closeModal(); });
-        _modalEscHandler = (e) => {
-          if (e.key === 'Escape' && _modalEl && _modalEl.style.display === 'flex') _closeModal();
-        };
-        document.addEventListener('keydown', _modalEscHandler);
       }
 
       function _openModal() {

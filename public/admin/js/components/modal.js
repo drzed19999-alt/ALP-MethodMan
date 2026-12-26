@@ -43,7 +43,7 @@ const ALPModal = (() => {
       cancelText:      options.cancelText || 'Cancel',
       type:            options.type || 'default',
       showCancel:      options.showCancel !== false && !options.hideCancel,
-      closeOnBackdrop: options.closeOnBackdrop !== false,
+      closeOnBackdrop: false,
       hideButtons:     !!(options.hideButtons || options.showFooter === false),
       width:           maxWidthRule,
       tc,
@@ -87,13 +87,8 @@ const ALPModal = (() => {
     cancelBtn?.addEventListener('click', _cancel);
     confirmBtn?.addEventListener('click', _confirm);
 
-    if (opts.closeOnBackdrop) {
-      overlay.addEventListener('click', e => { if (e.target === overlay) _cancel(); });
-    }
-
     const FOCUSABLE = 'a[href],area[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),button:not([disabled]),iframe,object,embed,[tabindex]:not([tabindex="-1"]),[contenteditable]';
     _esc = e => {
-      if (e.key === 'Escape') { _cancel(); return; }
       if (e.key !== 'Tab' || !overlay) return;
       const nodes = Array.from(modal.querySelectorAll(FOCUSABLE))
         .filter(n => n.offsetParent !== null || n === document.activeElement);

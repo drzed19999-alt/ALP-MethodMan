@@ -321,13 +321,8 @@
     document.body.appendChild(overlay);
 
     function closePicker() {
-      document.removeEventListener('keydown', onEsc);
       overlay.remove();
     }
-    function onEsc(e) {
-      if (e.key === 'Escape') closePicker();
-    }
-    document.addEventListener('keydown', onEsc);
 
     function paint(filter = '') {
       const q = filter.trim().toLowerCase();
@@ -362,7 +357,6 @@
     overlay.querySelector('#alp-view-as-close').addEventListener('click', closePicker);
     overlay.querySelector('#alp-view-as-reset').addEventListener('click', () => { closePicker(); clear(); });
     overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) { closePicker(); return; }
       const btn = e.target.closest && e.target.closest('[data-uid]');
       if (btn) {
         closePicker();

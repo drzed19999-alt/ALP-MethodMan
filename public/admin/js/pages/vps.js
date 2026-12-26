@@ -911,13 +911,9 @@ const VpsPage = (() => {
     };
 
     const onKey = (e) => {
-      if (e.key === 'Escape') {
-        if (activePop) {
-          e.stopPropagation();
-          closePop();
-          return;
-        }
-        close();
+      if (e.key === 'Escape' && activePop) {
+        e.stopPropagation();
+        closePop();
       }
     };
 
@@ -1012,7 +1008,6 @@ const VpsPage = (() => {
     };
 
     overlay.querySelector('.vps2-sites-modal-close').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
     document.addEventListener('keydown', onKey);
 
     // Wire up Move + Actions trigger buttons inside the modal
@@ -1129,12 +1124,9 @@ const VpsPage = (() => {
       });
     }
 
-    const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const close = () => overlay.remove();
     overlay.querySelector('#dv-close').addEventListener('click', close);
     overlay.querySelector('#dv-cancel').addEventListener('click', close);
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-    document.addEventListener('keydown', onKey);
 
     overlay.querySelector('#dv-go').addEventListener('click', async () => {
       const websiteId = _selectedWebsiteId || overlay.querySelector('#dv-website-hidden')?.value || '';
@@ -1285,6 +1277,7 @@ const VpsPage = (() => {
                 <div class="vps2-modal-sub">${subText}</div>
               </div>
             </div>
+            <button type="button" id="vps2-rm-close" class="vps2-modal-close" aria-label="Close">×</button>
           </div>
           <div class="vps2-modal-body">
             <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.55;">
@@ -1317,8 +1310,7 @@ const VpsPage = (() => {
         resolve(val);
       };
       const onKey = (e) => {
-        if (e.key === 'Escape') finish(false);
-        else if (e.key === 'Enter' && !confirm.disabled) finish(true);
+        if (e.key === 'Enter' && !confirm.disabled) finish(true);
       };
       const armed = () => {
         const isArmed = input.value.trim() === host;
@@ -1336,9 +1328,9 @@ const VpsPage = (() => {
         }
       };
       input.addEventListener('input', armed);
+      overlay.querySelector('#vps2-rm-close')?.addEventListener('click', () => finish(false));
       cancel.addEventListener('click', () => finish(false));
       confirm.addEventListener('click', () => { if (!confirm.disabled) finish(true); });
-      overlay.addEventListener('click', (e) => { if (e.target === overlay) finish(false); });
       document.addEventListener('keydown', onKey);
       if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
         setTimeout(() => input.focus(), 40);
@@ -1506,12 +1498,9 @@ const VpsPage = (() => {
     `;
     document.body.appendChild(modal);
 
-    const close = () => { modal.remove(); document.removeEventListener('keydown', escHandler); };
-    const escHandler = (e) => { if (e.key === 'Escape') close(); };
+    const close = () => modal.remove();
     modal.querySelector('#vps2-cm-close').addEventListener('click', close);
     modal.querySelector('#vps2-cm-cancel').addEventListener('click', close);
-    modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
-    document.addEventListener('keydown', escHandler);
 
     const showErr = (msg) => {
       const el = modal.querySelector('#vps2-cm-err');

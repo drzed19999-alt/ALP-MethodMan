@@ -422,17 +422,6 @@ window.AlpTerminal = (function () {
       }
     }
 
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        if (locked) {
-          e.preventDefault();
-          nudgeLocked();
-          return;
-        }
-        close();
-      }
-    };
-
     const close = (closeOpts) => {
       const force = Boolean(closeOpts && closeOpts.force === true);
       if (closed) return;
@@ -443,7 +432,6 @@ window.AlpTerminal = (function () {
       closed = true;
       locked = false;
       if (nudgeTimer) { clearTimeout(nudgeTimer); nudgeTimer = null; }
-      document.removeEventListener('keydown', onKey);
       term.destroy();
       overlay.remove();
       if (_activeModal && _activeModal.overlay === overlay) _activeModal = null;
@@ -455,8 +443,6 @@ window.AlpTerminal = (function () {
     closeBtn.addEventListener('click', () => close());
     doneBtn.addEventListener('click', () => close());
     if (forceBtn) forceBtn.addEventListener('click', () => close({ force: true }));
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-    document.addEventListener('keydown', onKey);
 
     applyLockState();
 

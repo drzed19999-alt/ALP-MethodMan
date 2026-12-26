@@ -1268,7 +1268,8 @@ select option, .select option, .form-select option {
   from { opacity: 0; transform: translateY(8px) scale(0.98); }
   to   { opacity: 1; transform: translateY(0) scale(1); }
 }
-.alp-confirm-title { font-size: 15px; font-weight: 700; color: var(--text-primary); margin-bottom: 8px; }
+.alp-confirm-hdr { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.alp-confirm-title { font-size: 15px; font-weight: 700; color: var(--text-primary); margin-bottom: 0; flex: 1; min-width: 0; }
 .alp-confirm-body  { font-size: 13px; color: var(--text-secondary); line-height: 1.55; margin-bottom: 16px; overflow-wrap: anywhere; }
 .alp-confirm-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .alp-confirm-btn {

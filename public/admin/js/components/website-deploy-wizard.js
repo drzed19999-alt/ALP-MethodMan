@@ -437,12 +437,8 @@ window.WebsiteDeployWizard = (function () {
   }
 
   function bindActions() {
-    const modal = document.getElementById('wdw-modal');
     document.getElementById('wdw-close')?.addEventListener('click', () => close());
-    modal?.addEventListener('click', (e) => { if (e.target === modal) close(); });
-    if (_escHandler) document.removeEventListener('keydown', _escHandler);
-    _escHandler = (e) => { if (e.key === 'Escape') close(); };
-    document.addEventListener('keydown', _escHandler);
+    if (_escHandler) { document.removeEventListener('keydown', _escHandler); _escHandler = null; }
 
     // Password reveal removes readonly (Chrome autofill bypass)
     const pinput = document.getElementById('wdw-vps-pass');
@@ -803,13 +799,9 @@ window.WebsiteDeployWizard = (function () {
     `;
     document.body.appendChild(modal);
     const closeQuick = () => {
-      document.removeEventListener('keydown', quickEsc);
       modal.remove();
     };
-    const quickEsc = (e) => { if (e.key === 'Escape') closeQuick(); };
-    document.addEventListener('keydown', quickEsc);
     document.getElementById('wdw-quick-close').addEventListener('click', closeQuick);
-    modal.addEventListener('click', (e) => { if (e.target === modal) closeQuick(); });
 
     try {
       const r = await window.ALPApi._request('POST', `/api/website-deploy/${website.id}/deploy`);

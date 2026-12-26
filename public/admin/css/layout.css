@@ -265,20 +265,23 @@ body.mobile-nav-open {
 
 .sidebar-logo-text {
   font-family: "Special Elite", system-ui;
-  font-weight: 400;
+  font-weight: 800;
+  font-synthesis: weight;
   font-style: normal;
-  font-size: 20px;
-  line-height: 1.15;
-  letter-spacing: 1.2px;
-  padding-top: 2px;
+  font-size: 24px;
+  line-height: 1.1;
+  letter-spacing: 1.4px;
+  padding-top: 3px;
   white-space: nowrap;
   text-transform: uppercase;
   color: #D4AF37;
-  background: linear-gradient(135deg, #F5D76E 0%, #D4AF37 55%, #B8962E 100%);
+  background: linear-gradient(135deg, #FFF099 0%, #E8C547 45%, #D4AF37 75%, #B8962E 100%);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 6px rgba(212, 175, 55, 0.35));
+  -webkit-text-stroke: 0.65px rgba(232, 197, 71, 0.88);
+  paint-order: stroke fill;
+  filter: drop-shadow(0 0 7px rgba(212, 175, 55, 0.42));
 }
 
 .sidebar-logo-badge {

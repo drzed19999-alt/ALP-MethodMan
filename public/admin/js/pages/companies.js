@@ -1123,9 +1123,6 @@ const { item: dossier } = await detail.json();`;
       const m = document.getElementById('co-vite-modal');
       if (m) m.style.display = 'none';
     });
-    document.getElementById('co-vite-modal')?.addEventListener('click', (e) => {
-      if (e.target && e.target.id === 'co-vite-modal') e.target.style.display = 'none';
-    });
     document.getElementById('co-copy-url-btn')?.addEventListener('click', async () => {
       const txt = document.getElementById('co-feed-url-code')?.textContent || '';
       try {

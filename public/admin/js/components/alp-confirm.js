@@ -58,7 +58,10 @@ window.AlpConfirm = (function () {
       overlay.className = 'alp-confirm-overlay';
       overlay.innerHTML = `
         <div class="alp-confirm-modal alp-confirm-modal--${variant}" role="dialog" aria-modal="true" aria-label="${title}">
-          <div class="alp-confirm-title">${title}</div>
+          <div class="alp-confirm-hdr">
+            <div class="alp-confirm-title">${title}</div>
+            <button type="button" class="alp-mx alp-confirm-close" aria-label="Close dialog">&times;</button>
+          </div>
           ${body}
           <div class="alp-confirm-actions">
             <button type="button" class="alp-confirm-btn alp-confirm-btn--cancel">${cancelLabel}</button>
@@ -68,9 +71,10 @@ window.AlpConfirm = (function () {
       `;
       _ensureRoot().appendChild(overlay);
 
-      const modal   = overlay.querySelector('.alp-confirm-modal');
-      const cancel  = overlay.querySelector('.alp-confirm-btn--cancel');
-      const confirm = overlay.querySelector('.' + confirmCls.split(' ').join('.'));
+      const modal    = overlay.querySelector('.alp-confirm-modal');
+      const closeBtn = overlay.querySelector('.alp-confirm-close');
+      const cancel   = overlay.querySelector('.alp-confirm-btn--cancel');
+      const confirm  = overlay.querySelector('.' + confirmCls.split(' ').join('.'));
       const prevFocus = document.activeElement;
 
       const done = (value) => {
@@ -85,15 +89,14 @@ window.AlpConfirm = (function () {
       // Native button activation handles Enter on whichever button is focused;
       // never force Enter -> done(true) when Cancel is focused on danger dialogs.
       const onKey = (e) => {
-        if (e.key === 'Escape') { e.preventDefault(); done(false); return; }
         if (e.key === 'Tab') {
           e.preventDefault();
           (document.activeElement === cancel ? confirm : cancel).focus();
         }
       };
+      closeBtn?.addEventListener('click', () => done(false));
       cancel.addEventListener('click', () => done(false));
       confirm.addEventListener('click', () => done(true));
-      overlay.addEventListener('click', (e) => { if (e.target === overlay) done(false); });
       document.addEventListener('keydown', onKey);
 
       // Autofocus the confirm button. For destructive actions, autofocus
