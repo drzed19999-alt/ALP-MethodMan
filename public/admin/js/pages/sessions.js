@@ -375,7 +375,15 @@ const SessionsPage = (() => {
           </div>
         </div>
 
-        <!-- Filters -->
+        <!-- Filters (minimized by default on phones <= 768px) -->
+        <button type="button" class="sessions-filter-toggle" id="sessions-filter-toggle" aria-expanded="false" aria-controls="filter-bar">
+          <span class="sft-left">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+            <span>Filters</span>
+            <span class="sft-badge" id="sessions-filter-badge" style="display:none;"></span>
+          </span>
+          <svg class="sft-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
         <div class="filter-bar" id="filter-bar">
           <div class="search-wrap">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -649,6 +657,22 @@ const SessionsPage = (() => {
   }
 
   // --- Render Sessions Grid ---
+  function updateMobileFilterBadge() {
+    const badge = document.getElementById('sessions-filter-badge');
+    const toggleBtn = document.getElementById('sessions-filter-toggle');
+    if (!badge) return;
+    let count = 0;
+    if (filters.search && filters.search.trim()) count++;
+    if (filters.status !== 'active') count++;
+    if (filters.website) count++;
+    if (filters.country) count++;
+    if (filters.device) count++;
+    if (filters.hasData) count++;
+    badge.textContent = count > 0 ? `${count} active` : '';
+    badge.style.display = count > 0 ? 'inline-flex' : 'none';
+    if (toggleBtn) toggleBtn.classList.toggle('has-active-filters', count > 0);
+  }
+
   function flushPendingHighlights() {
     if (pendingHighlightIds.size === 0) return;
     const ids = Array.from(pendingHighlightIds);
@@ -671,6 +695,8 @@ const SessionsPage = (() => {
     const radarView = document.getElementById('sessions-empty-radar');
     const filteredView = document.getElementById('sessions-empty-filtered');
     if (!grid) return;
+
+    updateMobileFilterBadge();
 
     if (!opts.allowArrival && !opts.fromArrivalDone && arrivalTimer) {
       cancelArrival();
@@ -1082,6 +1108,17 @@ const SessionsPage = (() => {
         } else {
           enableSelectMode();
         }
+      });
+    }
+
+    // Mobile filter collapse toggle
+    const filterToggleBtn = document.getElementById('sessions-filter-toggle');
+    const filterBarEl = document.getElementById('filter-bar');
+    if (filterToggleBtn && filterBarEl) {
+      filterToggleBtn.addEventListener('click', () => {
+        const isOpen = filterBarEl.classList.toggle('is-mobile-open');
+        filterToggleBtn.classList.toggle('is-open', isOpen);
+        filterToggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
       });
     }
 
