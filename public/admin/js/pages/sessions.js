@@ -8,13 +8,21 @@ const SessionsPage = (() => {
   let refreshTimer = null;
   let telemetryTimer = null;
   let arrivalTimer = null;
+  let shieldFlashTimer = null;
+  let manualPingTimer = null;
   let holoCleanup = null;
   let allSessions = [];
   let isInitialLoading = true;
   let cachedWebsites = [];
+  let websitesLoaded = false;
   let countryCombo = null;
   let filters = { website: '', country: '', device: '', search: '', status: 'active', hasData: false };
   let pendingHighlightIds = new Set();
+  let deflectedBotCount = 0;
+  let lastManualPingAt = 0;
+  let sonarSoundEnabled = (typeof localStorage !== 'undefined' && localStorage.getItem('alp_sonar_sound') === '1');
+  let sonarAudioCtx = null;
+  let liveStatsSnap = { loaded: false, todaySessions: 0, todayPageViews: 0 };
   let trackerHealth = {
     scriptChecked: false,
     scriptOk: false,
@@ -273,6 +281,160 @@ const SessionsPage = (() => {
     );
   }
 
+  const REGION_BEARINGS = {
+    NA: new Set(['US','CA','MX','PR','DO','JM','GT','CR','PA']),
+    SA: new Set(['BR','AR','CL','CO','PE','VE','EC','UY','PY','BO']),
+    WEU: new Set(['GB','UK','IE','FR','ES','PT','BE','NL','LU','DE','CH','AT','IT','DK','NO','SE','FI','IS']),
+    EEU_MENA: new Set(['PL','CZ','SK','HU','RO','BG','GR','UA','TR','AE','SA','QA','KW','BH','OM','IL','JO','LB','EG','MA','DZ','TN','ZA','NG','KE']),
+    APAC: new Set(['IN','PK','BD','LK','TH','VN','MY','SG','ID','PH','CN','HK','TW','KR','JP']),
+    OC: new Set(['AU','NZ','FJ'])
+  };
+
+  function countryToBearingDeg(code) {
+    const c = String(code || '').trim().toUpperCase();
+    if (c.length !== 2) return 142;
+    if (REGION_BEARINGS.NA.has(c)) return 285;
+    if (REGION_BEARINGS.SA.has(c)) return 228;
+    if (REGION_BEARINGS.WEU.has(c)) return 26;
+    if (REGION_BEARINGS.EEU_MENA.has(c)) return 68;
+    if (REGION_BEARINGS.APAC.has(c)) return 112;
+    if (REGION_BEARINGS.OC.has(c)) return 152;
+    return (c.charCodeAt(0) * 31 + c.charCodeAt(1) * 17) % 360;
+  }
+
+  function bearingToDishPercent(deg, radiusPct = 31) {
+    const rad = (deg * Math.PI) / 180;
+    return {
+      left: (50 + radiusPct * Math.sin(rad)).toFixed(2),
+      top: (50 - radiusPct * Math.cos(rad)).toFixed(2)
+    };
+  }
+
+  function playSonarTone(kind = 'arrival') {
+    if (!sonarSoundEnabled && kind !== 'toggle') return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!sonarAudioCtx) sonarAudioCtx = new Ctx();
+      if (sonarAudioCtx.state === 'suspended') {
+        sonarAudioCtx.resume().catch(() => {});
+      }
+      const now = sonarAudioCtx.currentTime;
+      const makeNote = (freq, startOffset, dur, peakGain) => {
+        const osc = sonarAudioCtx.createOscillator();
+        const gain = sonarAudioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        gain.gain.setValueAtTime(0.0001, now + startOffset);
+        gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + dur);
+        osc.connect(gain);
+        gain.connect(sonarAudioCtx.destination);
+        osc.start(now + startOffset);
+        osc.stop(now + startOffset + dur + 0.02);
+      };
+      if (kind === 'toggle') {
+        makeNote(660, 0, 0.09, 0.035);
+      } else if (kind === 'manual') {
+        makeNote(520, 0, 0.24, 0.045);
+      } else {
+        makeNote(880, 0, 0.34, 0.055);
+        makeNote(1320, 0.085, 0.36, 0.048);
+      }
+    } catch {}
+  }
+
+  function getArmedWebsites() {
+    const pool = filters.website
+      ? cachedWebsites.filter(w => String(w.id) === String(filters.website))
+      : cachedWebsites;
+    return pool.filter(w => w.is_active !== 0 && w.is_active !== false);
+  }
+
+  function renderHoloSiteNodes() {
+    const host = document.getElementById('holo-site-nodes');
+    if (host) {
+      const active = getArmedWebsites().slice(0, 12);
+      host.innerHTML = active.map((w, idx) => {
+        const pos = bearingToDishPercent((idx * 360) / active.length, 45);
+        const col = /^#[0-9a-fA-F]{3,8}$/.test(w.color || '') ? w.color : 'var(--sonar-color)';
+        return `<span class="holo-site-node" style="left:${pos.left}%;top:${pos.top}%;--site-col:${col};"></span>`;
+      }).join('');
+    }
+    updateSonarTelemetryDOM();
+  }
+
+  function triggerShieldDeflection(payload) {
+    if (!payload || payload.action === 'allowed') return;
+    if (filters.website && payload.websiteId && String(payload.websiteId) !== String(filters.website)) {
+      return;
+    }
+    deflectedBotCount += Math.max(1, Number(payload.count) || 1);
+    updateSonarTelemetryDOM();
+
+    const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (!isRadarVisible() || reducedMotion || (typeof document !== 'undefined' && document.hidden)) return;
+
+    const orientEl = document.getElementById('holo-shield-orient');
+    const arcEl = document.getElementById('holo-shield-arc');
+    if (!orientEl || !arcEl) return;
+
+    const deg = countryToBearingDeg(payload.country);
+    orientEl.style.transform = `rotateZ(${deg}deg)`;
+    arcEl.classList.remove('is-flashing');
+    void arcEl.offsetWidth;
+    arcEl.classList.add('is-flashing');
+    if (shieldFlashTimer) clearTimeout(shieldFlashTimer);
+    shieldFlashTimer = setTimeout(() => {
+      shieldFlashTimer = null;
+      arcEl.classList.remove('is-flashing');
+    }, 900);
+  }
+
+  function triggerManualPing() {
+    const now = Date.now();
+    if (now - lastManualPingAt < 1500) return;
+    lastManualPingAt = now;
+
+    const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const waveEl = document.getElementById('holo-manual-wave');
+    if (waveEl && !reducedMotion) {
+      waveEl.classList.remove('is-pinging');
+      void waveEl.offsetWidth;
+      waveEl.classList.add('is-pinging');
+      if (manualPingTimer) clearTimeout(manualPingTimer);
+      manualPingTimer = setTimeout(() => {
+        manualPingTimer = null;
+        waveEl.classList.remove('is-pinging');
+      }, 760);
+    }
+
+    if (sonarSoundEnabled) playSonarTone('manual');
+    probeTrackerScript(true);
+    loadSessions();
+  }
+
+  function applyArrivalLockOn(arrivedId) {
+    const sess = (arrivedId && allSessions.find(s => s.id === arrivedId)) || getFilteredSessions()[0] || null;
+    const targetEl = document.getElementById('holo-arrival-target');
+    if (targetEl) {
+      const deg = countryToBearingDeg(sess && sess.country);
+      const pos = bearingToDishPercent(deg, 31);
+      targetEl.style.left = `${pos.left}%`;
+      targetEl.style.top = `${pos.top}%`;
+    }
+    const tagEl = document.getElementById('sonar-arrival-tag');
+    if (tagEl && sess) {
+      const cCode = String(sess.country || '').trim().toUpperCase() || 'LIVE';
+      const devRaw = String(sess.device || 'Visitor');
+      const dev = devRaw.charAt(0).toUpperCase() + devRaw.slice(1);
+      const pg = String(sess.current_page || '/').slice(0, 26);
+      tagEl.textContent = `◉ Signal locked · ${cCode} · ${dev} · ${pg}`;
+      tagEl.style.display = 'inline-flex';
+    }
+    if (sonarSoundEnabled) playSonarTone('arrival');
+  }
+
   function cancelArrival() {
     if (arrivalTimer) {
       clearTimeout(arrivalTimer);
@@ -280,12 +442,21 @@ const SessionsPage = (() => {
     }
     const empty = document.getElementById('sessions-empty');
     if (empty) empty.classList.remove('is-arriving');
+    const tagEl = document.getElementById('sonar-arrival-tag');
+    if (tagEl) {
+      tagEl.style.display = 'none';
+      tagEl.textContent = '';
+    }
   }
 
   function updateSonarTelemetryDOM() {
     const connRow = document.getElementById('sonar-conn-status');
     const connText = document.getElementById('sonar-conn-text');
     const lastEl = document.getElementById('sonar-last-session');
+    const dailyEl = document.getElementById('sonar-daily-stats');
+    const warnEl = document.getElementById('sonar-sites-warn');
+    const shieldEl = document.getElementById('sonar-shield-pill');
+    const audioBtn = document.getElementById('sonar-audio-btn');
 
     if (connRow && connText) {
       if (!trackerHealth.scriptChecked || !trackerHealth.apiChecked || !trackerHealth.checkedAt) {
@@ -317,6 +488,47 @@ const SessionsPage = (() => {
         lastEl.textContent = formatLastSessionAgo(latestMs);
         lastEl.style.display = 'block';
       }
+    }
+
+    const armedCount = getArmedWebsites().length;
+
+    if (dailyEl) {
+      if (liveStatsSnap.loaded) {
+        const sLabel = `Today: ${liveStatsSnap.todaySessions} session${liveStatsSnap.todaySessions === 1 ? '' : 's'}`;
+        const vLabel = `${liveStatsSnap.todayPageViews} view${liveStatsSnap.todayPageViews === 1 ? '' : 's'}`;
+        const wLabel = websitesLoaded ? ` · ${armedCount} site${armedCount === 1 ? '' : 's'} armed` : '';
+        dailyEl.textContent = `${sLabel} · ${vLabel}${wLabel}`;
+        dailyEl.style.display = 'block';
+      } else if (websitesLoaded) {
+        dailyEl.textContent = `${armedCount} active site${armedCount === 1 ? '' : 's'} armed`;
+        dailyEl.style.display = 'block';
+      } else {
+        dailyEl.style.display = 'none';
+      }
+    }
+
+    if (warnEl) {
+      if (websitesLoaded && armedCount === 0) {
+        warnEl.textContent = '⚠ No active websites armed';
+        warnEl.style.display = 'inline-flex';
+      } else {
+        warnEl.style.display = 'none';
+      }
+    }
+
+    if (shieldEl) {
+      if (deflectedBotCount > 0) {
+        shieldEl.textContent = `🛡 ${deflectedBotCount} bot${deflectedBotCount === 1 ? '' : 's'} deflected`;
+        shieldEl.style.display = 'inline-flex';
+      } else {
+        shieldEl.style.display = 'none';
+      }
+    }
+
+    if (audioBtn) {
+      audioBtn.classList.toggle('is-on', sonarSoundEnabled);
+      audioBtn.setAttribute('aria-pressed', sonarSoundEnabled ? 'true' : 'false');
+      audioBtn.textContent = sonarSoundEnabled ? '🔊 Sound on' : '🔇 Sound off';
     }
   }
 
@@ -430,10 +642,11 @@ const SessionsPage = (() => {
         <div class="sessions-empty-hud" id="sessions-empty" role="status" aria-live="polite" style="display:none;">
           <!-- RADAR view (no sessions) -->
           <div class="sonar-view" id="sessions-empty-radar" style="display:none;">
-            <div class="holo-stage" id="holo-stage" aria-hidden="true">
-              <div class="holo-float">
-                <div class="holo-pointer" id="holo-pointer">
-                  <div class="holo-table">
+            <div class="holo-stage-wrap">
+              <div class="holo-stage" id="holo-stage" aria-hidden="true">
+                <div class="holo-float">
+                  <div class="holo-pointer" id="holo-pointer">
+                    <div class="holo-table">
                     <!-- Under-bezel soft glow & reflection (z = -28px) -->
                     <div class="holo-z" style="transform:translateZ(-28px);">
                       <div class="holo-enter holo-reflection" style="--enter-delay:200ms;">
@@ -499,9 +712,10 @@ const SessionsPage = (() => {
                           <span class="holo-blip-spike" style="animation-delay:-0.778s;"></span>
                           <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-0.778s;"></span>
                         </div>
-                        <!-- Real incoming session arrival pulse & bright target blip -->
+                        <!-- Real incoming session arrival pulse, manual ping wave & bright target blip -->
                         <span class="holo-arrival-pulse"></span>
-                        <div class="holo-arrival-target" style="left:66%;top:60%;">
+                        <span class="holo-manual-wave" id="holo-manual-wave"></span>
+                        <div class="holo-arrival-target" id="holo-arrival-target" style="left:66%;top:60%;">
                           <span class="holo-arrival-ring"></span>
                           <span class="holo-arrival-dot"></span>
                           <span class="holo-arrival-spike"></span>
@@ -517,6 +731,22 @@ const SessionsPage = (() => {
                           <svg class="sonar-svg" viewBox="0 0 240 240" focusable="false" aria-hidden="true">
                             <circle class="holo-ticks-ring" cx="120" cy="120" r="108" />
                             ${buildSonarTicksSvg()}
+                          </svg>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Active armed website perimeter nodes (z = +25px) -->
+                    <div class="holo-z" style="transform:translateZ(25px);">
+                      <div class="holo-enter holo-layer-fill" id="holo-site-nodes" style="--enter-delay:260ms;"></div>
+                    </div>
+
+                    <!-- Perimeter anti-bot shield deflection arc (z = +26px) -->
+                    <div class="holo-z" style="transform:translateZ(26px);">
+                      <div class="holo-shield-orient" id="holo-shield-orient">
+                        <div class="holo-shield-arc" id="holo-shield-arc">
+                          <svg class="sonar-svg" viewBox="0 0 240 240" focusable="false" aria-hidden="true">
+                            <circle class="holo-shield-stroke" cx="120" cy="120" r="111" transform="rotate(-122 120 120)" />
                           </svg>
                         </div>
                       </div>
@@ -553,14 +783,23 @@ const SessionsPage = (() => {
                   </div>
                 </div>
               </div>
+              </div>
+              <button type="button" class="holo-ping-hit" id="holo-ping-btn" aria-label="Ping tracker now" title="Tap core to ping tracker now"></button>
             </div>
             <p class="sonar-status-label">Listening for visitors…</p>
             <div class="sonar-telemetry" aria-live="off">
+              <p class="sonar-arrival-tag" id="sonar-arrival-tag" style="display:none;"></p>
               <p class="sonar-conn-status is-ok" id="sonar-conn-status" style="display:none;">
                 <span class="sonar-conn-dot" aria-hidden="true"></span>
                 <span id="sonar-conn-text"></span>
               </p>
               <p class="sonar-last-session" id="sonar-last-session" style="display:none;"></p>
+              <p class="sonar-daily-stats" id="sonar-daily-stats" style="display:none;"></p>
+              <div class="sonar-hud-pills">
+                <span class="sonar-sites-warn" id="sonar-sites-warn" style="display:none;"></span>
+                <span class="sonar-shield-pill" id="sonar-shield-pill" style="display:none;"></span>
+                <button type="button" class="sonar-audio-btn${sonarSoundEnabled ? ' is-on' : ''}" id="sonar-audio-btn" aria-pressed="${sonarSoundEnabled ? 'true' : 'false'}">${sonarSoundEnabled ? '🔊 Sound on' : '🔇 Sound off'}</button>
+              </div>
             </div>
           </div>
 
@@ -733,7 +972,7 @@ const SessionsPage = (() => {
         empty.style.display = 'flex';
         if (radarView) radarView.style.display = isFilteredEmpty ? 'none' : 'flex';
         if (filteredView) filteredView.style.display = isFilteredEmpty ? 'flex' : 'none';
-        if (!isFilteredEmpty) updateSonarTelemetryDOM();
+        if (!isFilteredEmpty) renderHoloSiteNodes();
       }
       return;
     }
@@ -744,13 +983,18 @@ const SessionsPage = (() => {
       if (arrivalTimer) return;
       const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
       if (empty && isRadarVisible() && !reducedMotion && !document.hidden) {
+        applyArrivalLockOn(opts.arrivedId);
         empty.classList.add('is-arriving');
         arrivalTimer = setTimeout(() => {
           arrivalTimer = null;
           if (empty) empty.classList.remove('is-arriving');
+          const tagEl = document.getElementById('sonar-arrival-tag');
+          if (tagEl) { tagEl.style.display = 'none'; tagEl.textContent = ''; }
           renderSessionsGrid({ fromArrivalDone: true });
         }, 680);
         return;
+      } else if (sonarSoundEnabled && isRadarVisible()) {
+        playSonarTone('arrival');
       }
     }
 
@@ -933,6 +1177,8 @@ const SessionsPage = (() => {
       const data = await window.ALPApi.getWebsites();
       const websites = data.websites || data || [];
       cachedWebsites = websites;
+      websitesLoaded = true;
+      renderHoloSiteNodes();
       
       window.ALPWebsiteSelect.create({
         containerId: 'filter-website-container',
@@ -1168,6 +1414,21 @@ const SessionsPage = (() => {
 
     initHoloInteractions();
 
+    const pingHitBtn = document.getElementById('holo-ping-btn');
+    if (pingHitBtn) {
+      pingHitBtn.addEventListener('click', triggerManualPing);
+    }
+
+    const sonarAudioBtn = document.getElementById('sonar-audio-btn');
+    if (sonarAudioBtn) {
+      sonarAudioBtn.addEventListener('click', () => {
+        sonarSoundEnabled = !sonarSoundEnabled;
+        try { localStorage.setItem('alp_sonar_sound', sonarSoundEnabled ? '1' : '0'); } catch {}
+        updateSonarTelemetryDOM();
+        if (sonarSoundEnabled) playSonarTone('toggle');
+      });
+    }
+
     const grid = document.getElementById('sessions-grid');
     if (grid) {
       grid.addEventListener('click', (e) => {
@@ -1390,6 +1651,7 @@ const SessionsPage = (() => {
         }
         const exists = allSessions.find(s => s.id === session.id);
         if (!exists) {
+          if (liveStatsSnap.loaded) liveStatsSnap.todaySessions++;
           allSessions.unshift(session);
           renderSessionsGrid({ allowArrival: true, arrivedId: session.id });
         }
@@ -1465,7 +1727,14 @@ const SessionsPage = (() => {
       window.ALPSocket.on('admin:sessions:cleared', onSessionsCleared);
       socketListeners.push(['admin:sessions:cleared', onSessionsCleared]);
 
-      const onStatsTick = () => {
+      const onStatsTick = (stats) => {
+        if (stats && typeof stats === 'object') {
+          liveStatsSnap = {
+            loaded: true,
+            todaySessions: Number(stats.todaySessions) || 0,
+            todayPageViews: Number(stats.todayPageViews) || 0
+          };
+        }
         if (trackerHealth.scriptChecked && trackerHealth.apiChecked) {
           trackerHealth.checkedAt = Date.now();
         }
@@ -1473,6 +1742,12 @@ const SessionsPage = (() => {
       };
       window.ALPSocket.on('admin:stats', onStatsTick);
       socketListeners.push(['admin:stats', onStatsTick]);
+
+      const onAntibotPulse = (payload) => {
+        triggerShieldDeflection(payload);
+      };
+      window.ALPSocket.on('admin:antibot:pulse', onAntibotPulse);
+      socketListeners.push(['admin:antibot:pulse', onAntibotPulse]);
 
       const onDisconnect = () => {
         if (isRadarVisible()) updateSonarTelemetryDOM();
@@ -1487,6 +1762,8 @@ const SessionsPage = (() => {
       };
       window.ALPSocket.on('connect', onConnect);
       socketListeners.push(['connect', onConnect]);
+
+      try { window.ALPSocket.getLiveStats?.(); } catch {}
     }
 
     // Live 1s elapsed-time ticker while radar is visible & tab active
@@ -1503,9 +1780,15 @@ const SessionsPage = (() => {
   function destroy() {
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
     if (telemetryTimer) { clearInterval(telemetryTimer); telemetryTimer = null; }
+    if (shieldFlashTimer) { clearTimeout(shieldFlashTimer); shieldFlashTimer = null; }
+    if (manualPingTimer) { clearTimeout(manualPingTimer); manualPingTimer = null; }
     cancelArrival();
     pendingHighlightIds.clear();
     if (holoCleanup) { holoCleanup(); holoCleanup = null; }
+    if (sonarAudioCtx) {
+      try { sonarAudioCtx.close(); } catch {}
+      sonarAudioCtx = null;
+    }
     if (window.ALPSocket) {
       socketListeners.forEach(([ev, fn]) => window.ALPSocket.off(ev, fn));
     }
@@ -1513,6 +1796,10 @@ const SessionsPage = (() => {
     allSessions = [];
     isInitialLoading = true;
     cachedWebsites = [];
+    websitesLoaded = false;
+    deflectedBotCount = 0;
+    lastManualPingAt = 0;
+    liveStatsSnap = { loaded: false, todaySessions: 0, todayPageViews: 0 };
     countryCombo = null;
     selectedSessionIds.clear();
     isSelectMode = false;
