@@ -144,8 +144,8 @@ const SessionsPage = (() => {
         if (pointerEl) pointerEl.style.transform = '';
         return;
       }
-      curRx += (targetRx - curRx) * 0.12;
-      curRy += (targetRy - curRy) * 0.12;
+      curRx += (targetRx - curRx) * 0.09;
+      curRy += (targetRy - curRy) * 0.09;
       if (Math.abs(targetRx - curRx) < 0.02 && Math.abs(targetRy - curRy) < 0.02) {
         curRx = targetRx;
         curRy = targetRy;
@@ -184,8 +184,8 @@ const SessionsPage = (() => {
       const cy = rect.top + rect.height / 2;
       const nx = Math.max(-1, Math.min(1, (e.clientX - cx) / 260));
       const ny = Math.max(-1, Math.min(1, (e.clientY - cy) / 220));
-      targetRx = -ny * 5.5;
-      targetRy = nx * 6.5;
+      targetRx = -ny * 5;
+      targetRy = nx * 6;
       if (!rafId) rafId = requestAnimationFrame(stepTilt);
     }
 
@@ -647,6 +647,12 @@ const SessionsPage = (() => {
                 <div class="holo-float">
                   <div class="holo-pointer" id="holo-pointer">
                     <div class="holo-table">
+
+                    <!-- Contact shadow underneath (z = -32px) -->
+                    <div class="holo-z" style="transform:translateZ(-32px);">
+                      <div class="holo-enter holo-contact-shadow" style="--enter-delay:60ms;"></div>
+                    </div>
+
                     <!-- Under-bezel soft glow & reflection (z = -28px) -->
                     <div class="holo-z" style="transform:translateZ(-28px);">
                       <div class="holo-enter holo-reflection" style="--enter-delay:200ms;">
@@ -657,8 +663,9 @@ const SessionsPage = (() => {
                       </div>
                     </div>
 
-                    <!-- Stacked bezel depth rings (-16px .. 0px) for visible 3D rim thickness -->
+                    <!-- Stacked bezel depth rings (-20px .. 0px) for visible 3D rim with side wall -->
                     <div class="holo-bezel-stack">
+                      <div class="holo-z" style="transform:translateZ(-20px);"><div class="holo-enter holo-bezel-ring holo-bezel-d5" style="--enter-delay:240ms;"></div></div>
                       <div class="holo-z" style="transform:translateZ(-16px);"><div class="holo-enter holo-bezel-ring holo-bezel-d4" style="--enter-delay:220ms;"></div></div>
                       <div class="holo-z" style="transform:translateZ(-12px);"><div class="holo-enter holo-bezel-ring holo-bezel-d3" style="--enter-delay:200ms;"></div></div>
                       <div class="holo-z" style="transform:translateZ(-8px);"><div class="holo-enter holo-bezel-ring holo-bezel-d2" style="--enter-delay:180ms;"></div></div>
@@ -666,8 +673,13 @@ const SessionsPage = (() => {
                       <div class="holo-z" style="transform:translateZ(0px);"><div class="holo-enter holo-bezel-ring holo-bezel-top" style="--enter-delay:140ms;"></div></div>
                     </div>
 
-                    <!-- Floating range grid & crosshairs (z = +8px) -->
-                    <div class="holo-z" style="transform:translateZ(8px);">
+                    <!-- Recessed dish surface (z = +2px) -->
+                    <div class="holo-z" style="transform:translateZ(2px);">
+                      <div class="holo-enter holo-dish-recess" style="--enter-delay:130ms;"></div>
+                    </div>
+
+                    <!-- Floating range grid & crosshairs (z = +6px) -->
+                    <div class="holo-z" style="transform:translateZ(6px);">
                       <div class="holo-enter holo-layer-fill" style="--enter-delay:80ms;">
                         <svg class="sonar-svg" viewBox="0 0 240 240" focusable="false" aria-hidden="true">
                           <circle class="sonar-outer-ring" cx="120" cy="120" r="108" />
@@ -680,16 +692,29 @@ const SessionsPage = (() => {
                       </div>
                     </div>
 
-                    <!-- Expanding center ripple rings (z = +12px) -->
-                    <div class="holo-z" style="transform:translateZ(12px);">
+                    <!-- Expanding center ripple rings (z = +10px) -->
+                    <div class="holo-z" style="transform:translateZ(10px);">
                       <div class="holo-enter holo-layer-fill" style="--enter-delay:40ms;">
                         <span class="holo-ripple"></span>
                         <span class="holo-ripple holo-ripple-2"></span>
                       </div>
                     </div>
 
-                    <!-- Floating 4s sweep cone + glowing leading edge + 3 3D blip light spikes (z = +16px) -->
-                    <div class="holo-z" style="transform:translateZ(16px);">
+                    <!-- Blip reflections below dish (z = +4px) -->
+                    <div class="holo-z" style="transform:translateZ(4px);">
+                      <div class="holo-blip-anchor" style="left:67.80%;top:37.07%;">
+                        <span class="holo-blip-reflect" style="animation-delay:-4.250s;"></span>
+                      </div>
+                      <div class="holo-blip-anchor" style="left:59.06%;top:83.81%;">
+                        <span class="holo-blip-reflect" style="animation-delay:-2.708s;"></span>
+                      </div>
+                      <div class="holo-blip-anchor" style="left:23.69%;top:40.42%;">
+                        <span class="holo-blip-reflect" style="animation-delay:-0.972s;"></span>
+                      </div>
+                    </div>
+
+                    <!-- Floating sweep cone + glowing leading edge + 3D blip stems (z = +14px) -->
+                    <div class="holo-z" style="transform:translateZ(14px);">
                       <div class="holo-dish-inner">
                         <div class="holo-enter holo-layer-fill" style="--enter-delay:150ms;">
                           <div class="sonar-rotor">
@@ -698,19 +723,19 @@ const SessionsPage = (() => {
                           </div>
                         </div>
                         <div class="holo-blip-anchor" style="left:67.80%;top:37.07%;">
-                          <span class="sonar-blip" style="animation-delay:-3.400s;"></span>
-                          <span class="holo-blip-spike" style="animation-delay:-3.400s;"></span>
-                          <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-3.400s;"></span>
+                          <span class="sonar-blip" style="animation-delay:-4.250s;"></span>
+                          <span class="holo-blip-spike" style="animation-delay:-4.250s;"></span>
+                          <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-4.250s;"></span>
                         </div>
                         <div class="holo-blip-anchor" style="left:59.06%;top:83.81%;">
-                          <span class="sonar-blip" style="animation-delay:-2.167s;"></span>
-                          <span class="holo-blip-spike" style="animation-delay:-2.167s;"></span>
-                          <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-2.167s;"></span>
+                          <span class="sonar-blip" style="animation-delay:-2.708s;"></span>
+                          <span class="holo-blip-spike" style="animation-delay:-2.708s;"></span>
+                          <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-2.708s;"></span>
                         </div>
                         <div class="holo-blip-anchor" style="left:23.69%;top:40.42%;">
-                          <span class="sonar-blip" style="animation-delay:-0.778s;"></span>
-                          <span class="holo-blip-spike" style="animation-delay:-0.778s;"></span>
-                          <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-0.778s;"></span>
+                          <span class="sonar-blip" style="animation-delay:-0.972s;"></span>
+                          <span class="holo-blip-spike" style="animation-delay:-0.972s;"></span>
+                          <span class="holo-blip-spike holo-blip-spike-cross" style="animation-delay:-0.972s;"></span>
                         </div>
                         <!-- Real incoming session arrival pulse, manual ping wave & bright target blip -->
                         <span class="holo-arrival-pulse"></span>
@@ -724,8 +749,13 @@ const SessionsPage = (() => {
                       </div>
                     </div>
 
-                    <!-- Floating counter-rotating outer compass tick ring (z = +24px) -->
-                    <div class="holo-z" style="transform:translateZ(24px);">
+                    <!-- Glass dome cover with fresnel edge (z = +16px) -->
+                    <div class="holo-z" style="transform:translateZ(16px);">
+                      <div class="holo-enter holo-glass-dome" style="--enter-delay:260ms;"></div>
+                    </div>
+
+                    <!-- Floating counter-rotating outer compass tick ring (z = +18px) -->
+                    <div class="holo-z" style="transform:translateZ(18px);">
                       <div class="holo-enter holo-layer-fill" style="--enter-delay:250ms;">
                         <div class="holo-ticks-rotor">
                           <svg class="sonar-svg" viewBox="0 0 240 240" focusable="false" aria-hidden="true">
@@ -736,13 +766,13 @@ const SessionsPage = (() => {
                       </div>
                     </div>
 
-                    <!-- Active armed website perimeter nodes (z = +25px) -->
-                    <div class="holo-z" style="transform:translateZ(25px);">
+                    <!-- Active armed website perimeter nodes (z = +20px) -->
+                    <div class="holo-z" style="transform:translateZ(20px);">
                       <div class="holo-enter holo-layer-fill" id="holo-site-nodes" style="--enter-delay:260ms;"></div>
                     </div>
 
-                    <!-- Perimeter anti-bot shield deflection arc (z = +26px) -->
-                    <div class="holo-z" style="transform:translateZ(26px);">
+                    <!-- Perimeter anti-bot shield deflection arc (z = +22px) -->
+                    <div class="holo-z" style="transform:translateZ(22px);">
                       <div class="holo-shield-orient" id="holo-shield-orient">
                         <div class="holo-shield-arc" id="holo-shield-arc">
                           <svg class="sonar-svg" viewBox="0 0 240 240" focusable="false" aria-hidden="true">
@@ -750,6 +780,11 @@ const SessionsPage = (() => {
                           </svg>
                         </div>
                       </div>
+                    </div>
+
+                    <!-- Rim light accent (z = +1px) -->
+                    <div class="holo-z" style="transform:translateZ(1px);">
+                      <div class="holo-enter holo-rim-light" style="--enter-delay:120ms;"></div>
                     </div>
 
                     <!-- Two thin 3D orbit rings at contrasting angles with orbiting light beads -->
@@ -769,7 +804,7 @@ const SessionsPage = (() => {
                     </div>
 
                     <!-- Center pulsing core & perpendicular (+Z) vertical light beam -->
-                    <div class="holo-z holo-core-wrap" style="transform:translateZ(17px);">
+                    <div class="holo-z holo-core-wrap" style="transform:translateZ(15px);">
                       <span class="holo-core-halo"></span>
                       <span class="holo-core-dot"></span>
                       <span class="holo-vbeam"></span>
