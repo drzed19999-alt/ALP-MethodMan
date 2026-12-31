@@ -437,7 +437,13 @@ router.post('/panel-domain', async (req, res) => {
     const slug = domain.replace(/[^a-z0-9]+/g, '_').slice(0, 48);
     const key  = primaryEmpty ? 'panel_domain' : `panel_domain_alt_${slug}`;
 
-    if (primaryRow) {
+    // Decide UPDATE vs INSERT by whether the TARGET key already exists — not
+    // whether the primary slot exists. The previous `if (primaryRow)` check
+    // sent every *alt* panel domain down the UPDATE path against an alt key
+    // that did not exist yet, so the UPDATE matched 0 rows and the new panel
+    // domain was silently dropped whenever a primary was already set.
+    const targetExists = existing.some(r => r.key === key);
+    if (targetExists) {
       await db.run(
         `UPDATE settings SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ?`,
         [domain, key]

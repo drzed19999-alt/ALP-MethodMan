@@ -19,6 +19,7 @@ const DomainsPage = (() => {
   let _scamPages    = [];
   let _healthStream = null;
   let _panelDomains = [];
+  let _panelCheckedAt = null;
 
   // UI state
   let _searchQuery  = '';
@@ -29,6 +30,7 @@ const DomainsPage = (() => {
   let _sortBy       = 'created';
   let _selected     = new Set();
   let _drawerDomainId = null;
+  let _drawerPanelKey = null;
   let _drawerTab    = 'overview';
   let _drawerOverviewSub = 'info';
 
@@ -713,11 +715,12 @@ details summary svg { transition: transform .2s; }
             <th>Uptime</th>
             <th class="dc-col-hide-sm">HTTP</th>
             <th class="dc-col-hide-sm">Latency</th>
+            <th class="dc-col-hide-sm">Checked</th>
             <th>Actions</th>
           </tr>
         </thead>
         <tbody id="dc-paneldomains-tbody">
-          <tr><td colspan="6" class="dc-empty"><div class="dc-empty-icon">🎛</div><p>Loading panel domains…</p></td></tr>
+          <tr><td colspan="7" class="dc-empty"><div class="dc-empty-icon">🎛</div><p>Loading panel domains…</p></td></tr>
         </tbody>
       </table>
     </div>
@@ -1038,7 +1041,7 @@ details summary svg { transition: transform .2s; }
     if (count) count.textContent = _panelDomains.length;
 
     if (!_panelDomains.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="dc-empty">
+      tbody.innerHTML = `<tr><td colspan="7" class="dc-empty">
         <div class="dc-empty-icon">🎛</div>
         <p>No panel domain configured yet.<br><span style="font-size:11px;color:var(--text-muted);">Set it in <strong>Settings → Panel Config → Public Domain</strong>.</span></p>
       </td></tr>`;
@@ -1059,15 +1062,83 @@ details summary svg { transition: transform .2s; }
         ? `<span style="font-size:11px;color:var(--text-secondary);">${d.ms}ms</span>`
         : '<span style="color:var(--text-muted);">—</span>';
       const domainEsc = String(d.domain).replace(/</g, '&lt;');
+      const keyEsc = String(d.key || '').replace(/"/g, '&quot;');
       return `<tr>
         <td><a href="https://${domainEsc}" target="_blank" rel="noopener" style="color:var(--accent-primary);text-decoration:none;font-weight:600;word-break:break-all;">${domainEsc}</a></td>
         <td>${roleBadge}</td>
         <td>${dot}</td>
         <td class="dc-col-hide-sm">${status}</td>
         <td class="dc-col-hide-sm">${latency}</td>
-        <td><a href="#/settings" style="font-size:11px;color:var(--text-secondary);text-decoration:none;">Configure →</a></td>
+        <td class="dc-col-hide-sm" style="font-size:11px;color:var(--text-tertiary);white-space:nowrap;">${fmtAgo(_panelCheckedAt)}</td>
+        <td>
+          <div class="dc-actions">
+            <a class="dc-act visit" href="https://${domainEsc}" target="_blank" rel="noopener" title="Open in browser">↗</a>
+            <button class="dc-act view" data-pd-view="1" data-key="${keyEsc}" title="View details">Details</button>
+            <button class="dc-act check" data-pd-recheck="1" title="Re-probe uptime now">↻</button>
+            <a class="dc-act" href="#/settings" title="Configure in settings" style="text-decoration:none;">Configure</a>
+            <button class="dc-act del" data-pd-del="1" data-key="${keyEsc}" data-domain="${domainEsc}" title="Remove panel domain">✕</button>
+          </div>
+        </td>
       </tr>`;
     }).join('');
+
+    tbody.querySelectorAll('[data-pd-view]').forEach(btn => {
+      btn.addEventListener('click', () => openPanelDrawer(btn.dataset.key));
+    });
+    tbody.querySelectorAll('[data-pd-recheck]').forEach(btn => {
+      btn.addEventListener('click', () => recheckPanelDomains(btn));
+    });
+    tbody.querySelectorAll('[data-pd-del]').forEach(btn => {
+      btn.addEventListener('click', () => confirmDeletePanelDomain(btn.dataset.key, btn.dataset.domain));
+    });
+  }
+
+  // Re-probe panel domains on demand (uptime / HTTP / latency are measured
+  // server-side on each GET, so a reload is the recheck).
+  async function recheckPanelDomains(btn) {
+    const loading = btn ? window.ALPLoading.action(btn, '') : { stop: () => {} };
+    try {
+      await loadPanelDomains();
+      renderPanelDomains();
+      window.showToast('Panel domains re-probed', 'success');
+    } catch (err) {
+      window.showToast(err.message || 'Recheck failed', 'error');
+    } finally {
+      loading.stop();
+    }
+  }
+
+  // Remove a panel domain from the settings record. Does NOT touch hosting,
+  // DNS or Cloudflare — it only clears the panel's own domain setting.
+  function confirmDeletePanelDomain(key, domain) {
+    if (!key) return;
+    const isPrimary = key === 'panel_domain';
+    window.showModal({
+      title: 'Remove Panel Domain',
+      type: 'danger',
+      content: `
+<div style="text-align:center;padding:6px 0 2px;">
+  <div style="width:44px;height:44px;border-radius:50%;background:var(--color-danger-muted);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;font-size:20px;">🎛</div>
+  <div style="font-family:var(--font-mono);font-size:14px;font-weight:700;color:var(--text-primary);margin-bottom:8px;">${esc(domain || key)}</div>
+  <div style="font-size:12px;color:var(--text-secondary);line-height:1.7;">
+    Removes this domain from the panel's own hosting record${isPrimary ? ' — this is the <strong style="color:var(--color-danger);">primary</strong> slot' : ''}.<br>
+    <span style="color:var(--text-muted);">Hosting, DNS and Cloudflare are left untouched; this only clears the panel setting.</span>
+  </div>
+</div>`,
+      confirmText: 'Remove',
+      onConfirm: async () => {
+        try {
+          await window.ALPApi.deletePanelDomain(key);
+          window.showToast(`${domain || key} removed from panel domains`, 'success');
+          if (_drawerPanelKey && String(_drawerPanelKey) === String(key)) closeDrawer();
+          await loadPanelDomains();
+          renderPanelDomains();
+        } catch (err) {
+          window.showToast(err.message || 'Failed to remove panel domain', 'error');
+          throw new Error('keep-modal');
+        }
+      },
+    });
   }
 
   function renderTable() {
@@ -1302,7 +1373,78 @@ details summary svg { transition: transform .2s; }
   function closeDrawer() {
     document.getElementById('dc-drawer-overlay')?.classList.remove('open');
     document.getElementById('dc-drawer')?.classList.remove('open');
-    setTimeout(() => { _drawerDomainId = null; }, 300);
+    setTimeout(() => { _drawerDomainId = null; _drawerPanelKey = null; }, 300);
+  }
+
+  // ─── Panel-domain detail drawer ─────────────────────────────────────────
+  // Panel domains aren't in the `domains` table (no id), so they can't use the
+  // id-based drawer below. This reuses the same slide-over shell + styles but
+  // renders purely from the already-loaded _panelDomains data — no /:id fetch.
+  function openPanelDrawer(key) {
+    _drawerPanelKey = key;
+    _drawerDomainId = null;
+    const { overlay, drawer } = _ensureDrawerInBody();
+    renderPanelDrawer();
+    setTimeout(() => {
+      overlay.classList.add('open');
+      drawer.classList.add('open');
+    }, 10);
+  }
+
+  function renderPanelDrawer() {
+    _ensureDrawerInBody();
+    const drawer = document.getElementById('dc-drawer');
+    if (!drawer || !_drawerPanelKey) return;
+
+    const d = (_panelDomains || []).find(x => String(x.key) === String(_drawerPanelKey));
+    if (!d) { closeDrawer(); return; }
+
+    const domainEsc  = esc(d.domain);
+    const up         = !!d.up;
+    const badgeBg    = up ? 'rgba(16,185,129,.14)' : 'rgba(239,68,68,.14)';
+    const badgeColor = up ? 'var(--color-success)' : 'var(--color-danger)';
+    const roleLabel  = d.is_primary ? 'Primary' : 'Alt';
+
+    drawer.innerHTML = `
+      <div class="dc-drawer-sticky-top">
+        <div class="dc-drawer-hdr">
+          <div class="dc-drawer-title">${domainEsc}</div>
+          <span class="dc-status-badge" style="background:${badgeBg};color:${badgeColor};border:1px solid;flex-shrink:0;">${up ? '● Up' : '● Down'}</span>
+          <button class="dc-drawer-close" id="dc-drawer-close-btn">✕</button>
+        </div>
+      </div>
+      <div class="dc-drawer-body" id="dc-drawer-content">
+        <div class="dc-qlinks">
+          <a class="dc-qlink green" href="https://${domainEsc}" target="_blank" rel="noopener">↗ Visit</a>
+          <a class="dc-qlink gold" href="#/settings">⚙ Configure</a>
+        </div>
+
+        <div class="dc-section">
+          <div class="dc-section-lbl">Panel Hosting</div>
+          <div class="dc-kv"><span class="dc-kv-k">Role</span><span class="dc-kv-v">${roleLabel}</span></div>
+          <div class="dc-kv"><span class="dc-kv-k">Settings Key</span><span class="dc-kv-v" style="font-family:var(--font-mono);font-size:11px;">${esc(d.key)}</span></div>
+          <div class="dc-kv"><span class="dc-kv-k">Uptime</span><span class="dc-kv-v" style="color:${up ? 'var(--color-success)' : 'var(--color-danger)'};">${up ? '↑ Up' : '↓ Down'}</span></div>
+          <div class="dc-kv"><span class="dc-kv-k">HTTP Status</span><span class="dc-kv-v">${d.status != null ? d.status : '—'}</span></div>
+          <div class="dc-kv"><span class="dc-kv-k">Latency</span><span class="dc-kv-v">${d.ms != null ? d.ms + 'ms' : '—'}</span></div>
+          <div class="dc-kv"><span class="dc-kv-k">Last Checked</span><span class="dc-kv-v">${fmtAgo(_panelCheckedAt)}</span></div>
+        </div>
+
+        <div class="dc-section" style="font-size:11px;color:var(--text-muted);line-height:1.6;">
+          This is hosting the admin panel itself is served on. It lives in the <strong>settings</strong> table — no Cloudflare zone, no website link, no deploy pipeline. Manage the public URL in <a href="#/settings" style="color:var(--accent-primary);text-decoration:none;">Settings → Panel Config</a>.
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+          <button class="dc-btn success dc-btn-sm" id="dc-pd-drawer-recheck" style="justify-content:center;">↻ Recheck Now</button>
+          <button class="dc-btn danger dc-btn-sm" id="dc-pd-drawer-delete" style="justify-content:center;">✕ Remove Panel Domain</button>
+        </div>
+      </div>`;
+
+    document.getElementById('dc-drawer-close-btn')?.addEventListener('click', closeDrawer);
+    document.getElementById('dc-pd-drawer-recheck')?.addEventListener('click', async (e) => {
+      await recheckPanelDomains(e.currentTarget);
+      if (_drawerPanelKey) renderPanelDrawer();
+    });
+    document.getElementById('dc-pd-drawer-delete')?.addEventListener('click', () => confirmDeletePanelDomain(d.key, d.domain));
   }
 
   function renderDrawer() {
@@ -2141,6 +2283,7 @@ details summary svg { transition: transform .2s; }
     try {
       const data = await window.ALPApi.getPanelDomains();
       _panelDomains = Array.isArray(data?.panel_domains) ? data.panel_domains : [];
+      _panelCheckedAt = new Date().toISOString();
     } catch { _panelDomains = []; }
   }
 
