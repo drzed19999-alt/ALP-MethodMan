@@ -504,11 +504,18 @@ const DemoPagesPage = (() => {
           <span class="dp-site-card-workspace-btn" style="display:flex;align-items:center;gap:5px;cursor:pointer;padding:2px 4px;border-radius:5px;transition:background .15s;" title="Open workspace" onmouseenter="this.style.background='rgba(255,255,255,.06)'" onmouseleave="this.style.background='transparent'">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
           </span>
-          ${liveDom ? `
-          <button class="dp-open-domain-btn" data-domain="${esc(liveDom)}" title="Open ${esc(liveDom)}" style="display:flex;align-items:center;gap:4px;padding:3px 8px;border-radius:6px;border:1px solid rgba(16,185,129,.2);background:rgba(16,185,129,.08);color:#34d399;font-size:10px;font-weight:600;cursor:pointer;transition:all .15s;white-space:nowrap;" onmouseenter="this.style.background='rgba(16,185,129,.18)'" onmouseleave="this.style.background='rgba(16,185,129,.08)'">
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-            ${esc(liveDom.length > 22 ? liveDom.slice(0, 20) + '..' : liveDom)}
-          </button>` : ''}
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${w.vps_host ? `
+            <button class="dp-sync-btn" data-sync-id="${w.id}" title="Sync — redeploy this site's files to the VPS" style="display:flex;align-items:center;gap:4px;padding:3px 8px;border-radius:6px;border:1px solid rgba(20,184,166,.25);background:rgba(20,184,166,.10);color:#5eead4;font-size:10px;font-weight:600;cursor:pointer;transition:all .15s;white-space:nowrap;" onmouseenter="this.style.background='rgba(20,184,166,.20)'" onmouseleave="this.style.background='rgba(20,184,166,.10)'">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              Sync
+            </button>` : ''}
+            ${liveDom ? `
+            <button class="dp-open-domain-btn" data-domain="${esc(liveDom)}" title="Open ${esc(liveDom)}" style="display:flex;align-items:center;gap:4px;padding:3px 8px;border-radius:6px;border:1px solid rgba(16,185,129,.2);background:rgba(16,185,129,.08);color:#34d399;font-size:10px;font-weight:600;cursor:pointer;transition:all .15s;white-space:nowrap;" onmouseenter="this.style.background='rgba(16,185,129,.18)'" onmouseleave="this.style.background='rgba(16,185,129,.08)'">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              ${esc(liveDom.length > 22 ? liveDom.slice(0, 20) + '..' : liveDom)}
+            </button>` : ''}
+          </div>
         </div>
       </div>`;
   }
@@ -552,6 +559,16 @@ const DemoPagesPage = (() => {
       e.stopPropagation();
       const card = btn.closest('.dp-site-card');
       if (card && card.dataset.siteId) selectSite(card.dataset.siteId);
+    }));
+    c.querySelectorAll('.dp-sync-btn').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const w = S().websites.find(x => String(x.id) === String(btn.dataset.syncId));
+      if (!w) return;
+      if (window.WebsiteDeployWizard && typeof window.WebsiteDeployWizard.quickDeploy === 'function') {
+        window.WebsiteDeployWizard.quickDeploy(w);
+      } else {
+        window.showToast?.('Deploy tool not loaded — try from Settings → Websites', 'error');
+      }
     }));
     c.querySelectorAll('.dp-site-page-pill').forEach(el => el.addEventListener('click', e => {
       e.stopPropagation();
