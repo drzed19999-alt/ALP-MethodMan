@@ -587,6 +587,9 @@ router.post('/:id/setup', requireOwnedResource('websites', 'param:id'), async (r
   runWebsiteSetup(session, w, slug, localDir, req.user).catch(() => {});
 });
 
+// In-flight deploy guard — at most one quick-redeploy per website at a time.
+const _deployingWebsites = new Set();
+
 // ─── POST /api/website-deploy/:id/deploy ────────────────────────────────────
 // Quick re-sync: files + nginx reload, skips CF/SSL setup
 
@@ -594,13 +597,19 @@ router.post('/:id/deploy', requireOwnedResource('websites', 'param:id'), async (
   const w = await loadWebsite(req.params.id);
   if (!w)              return res.status(404).json({ error: 'Website not found' });
   if (!w.vps_host)     return res.status(400).json({ error: 'Not set up yet — run Setup first.' });
+  if (_deployingWebsites.has(String(w.id))) {
+    return res.status(409).json({ error: 'A deploy is already running for this site — wait for it to finish.' });
+  }
   const slug = w.demo_slug || w.name?.toLowerCase().replace(/[^a-z0-9]/g, '');
   const localDir = path.join(XPAGES_DIR, slug);
   if (!fs.existsSync(localDir)) return res.status(400).json({ error: `xPages/${slug} folder not found on panel host.` });
 
+  _deployingWebsites.add(String(w.id));
   const session = createSession(`website_deploy_${w.id}`);
   res.json({ ok: true, deployId: session.id });
-  runWebsiteDeploy(session, w, slug, localDir, req.user).catch(() => {});
+  runWebsiteDeploy(session, w, slug, localDir, req.user)
+    .catch(() => {})
+    .finally(() => _deployingWebsites.delete(String(w.id)));
 });
 
 // ─── Setup runner (full pipeline) ───────────────────────────────────────────
@@ -993,28 +1002,29 @@ async function runWebsiteDeploy(session, w, slug, localDir, user) {
     const s2 = step(`Syncing site files`);
     const uploaded = await sftpUploadDir(client, localDir, remoteDir, (n, total, name) => {
       log(`  ${n}/${total}  ${name}`);
-    });
-    log(`✓ Uploaded ${uploaded.files} files`, 'success'); done(s2);
+    }, { delta: true, atomic: true });
+    log(`✓ ${uploaded.files} file${uploaded.files === 1 ? '' : 's'} uploaded${uploaded.skipped ? `, ${uploaded.skipped} unchanged` : ''}`, 'success'); done(s2);
 
+    let patchedCount = 0;
     if (panelURL && w.api_key) {
       const s3 = step('Re-patching tracker script');
       const trackerUrl = `${panelURL}/tracker.js`;
       const escSrc = trackerUrl.replace(/[&|]/g, '\\$&');
       const escKey = String(w.api_key).replace(/[&|]/g, '\\$&');
-      const htmlFiles = (await sshExec(client, `find ${remoteDir} -type f -name "*.html" 2>/dev/null`)).stdout.trim().split('\n').filter(Boolean);
-      for (let i = 0; i < htmlFiles.length; i++) {
-        const f = htmlFiles[i];
-        const fname = f.split('/').pop();
-        await sshExec(client, `sed -i 's|src="[^"]*tracker\\.js"|src="${escSrc}"|g' "${f}"`);
-        await sshExec(client, `sed -i 's|data-api-key="[^"]*"|data-api-key="${escKey}"|g' "${f}"`);
-        await sshExec(client, `sed -i 's|%%API_KEY%%|${escKey}|g' "${f}"`);
-        log(`  ${i + 1}/${htmlFiles.length}  ${fname}`);
-      }
-      log(`Patched ${htmlFiles.length} HTML files`, 'success');
+      // One pass over every HTML file — all three substitutions in a single
+      // remote command (was 3 × N separate SSH round-trips).
+      await sshExec(client,
+        `find "${remoteDir}" -type f -name "*.html" -exec sed -i ` +
+        `-e 's|src="[^"]*tracker\\.js"|src="${escSrc}"|g' ` +
+        `-e 's|data-api-key="[^"]*"|data-api-key="${escKey}"|g' ` +
+        `-e 's|%%API_KEY%%|${escKey}|g' {} +`);
+      patchedCount = parseInt(String((await sshExec(client, `find "${remoteDir}" -type f -name "*.html" 2>/dev/null | wc -l`)).stdout || '0').trim(), 10) || 0;
+      log(`Patched ${patchedCount} HTML files`, 'success');
       done(s3);
     }
 
     // Refresh per-website antibot.js (always ON — no toggle).
+    let antibotBytes = 0;
     if (!panelURL) {
       const s3b = step('Antibot install skipped');
       log('⚠ Panel domain not set — cannot install antibot.js', 'warn');
@@ -1022,11 +1032,13 @@ async function runWebsiteDeploy(session, w, slug, localDir, user) {
     } else {
       const s3b = step('Refreshing antibot.js');
       const info = await installAntibot(client, remoteDir, panelURL);
+      antibotBytes = info.bytes || 0;
       log(`Installed ${remoteDir}/antibot.js (${info.bytes} bytes)`, 'success');
       done(s3b);
     }
 
     // Refresh antibot cloaking sidecar (picks up latest guard.js + data files)
+    let sidecarInfo = null;
     const s3c = step('Refreshing antibot sidecar');
     try {
       const sidecarPort = sidecarPortFor(slug);
@@ -1039,22 +1051,56 @@ async function runWebsiteDeploy(session, w, slug, localDir, user) {
         defaultPage: w.default_page || '',
         onLog: (line) => log(line, 'info'),
       });
+      sidecarInfo = abInfo;
       log(`Sidecar ${abInfo.serviceName} refreshed on 127.0.0.1:${abInfo.port}`, 'success');
     } catch (e) {
       log(`Sidecar refresh failed (non-fatal): ${e.message}`, 'warn');
     }
     done(s3c);
 
+    // Validate nginx config BEFORE reloading so a broken config can't take the site down.
     const s4 = step('Reloading nginx');
+    const cfgTest = await sshExec(client, 'nginx -t 2>&1');
+    if (cfgTest.code !== 0) {
+      done(s4, 'error');
+      throw new Error('nginx config test failed — reload aborted:\n' + String(cfgTest.stdout || cfgTest.stderr || '').trim());
+    }
     await sshExec(client, 'systemctl reload nginx 2>&1');
-    log('✓ Reloaded', 'success'); done(s4);
+    log('✓ nginx validated & reloaded', 'success'); done(s4);
+
+    // End-to-end health gate — hit the site through local nginx and report the status code.
+    let siteStatus = null;
+    const siteDomain = (w.domain && String(w.domain).trim()) || null;
+    if (siteDomain) {
+      const s5 = step(`Verifying ${siteDomain}`);
+      try {
+        const probe = await sshExec(client,
+          `curl -skS -o /dev/null -m 12 -w '%{http_code}' --resolve "${siteDomain}:443:127.0.0.1" "https://${siteDomain}/" 2>/dev/null`);
+        siteStatus = String(probe.stdout || '').trim();
+        const okCode = /^[23]\d\d$/.test(siteStatus);
+        log(`${siteDomain} → HTTP ${siteStatus || '—'}`, okCode ? 'success' : 'warn');
+        done(s5, okCode ? 'done' : 'warning');
+      } catch (e) {
+        log(`Health check skipped: ${e.message}`, 'warn');
+        done(s5, 'warning');
+      }
+    }
 
     await updateWebsite(w.id, { deployed_at: new Date().toISOString() });
     client.end();
     session.status = 'success';
     const duration = ((Date.now() - session.startedAt) / 1000).toFixed(1);
-    emit({ type: 'done', success: true, duration: parseFloat(duration) });
-    await writeAudit(null, `Website "${w.name}" redeployed`, 'website-deploy', { duration: `${duration}s` }, { user_id: user.id, username: user.username, ip: '127.0.0.1' });
+    const summary = [
+      `${uploaded.files} file${uploaded.files === 1 ? '' : 's'}${uploaded.skipped ? ` (+${uploaded.skipped} unchanged)` : ''}`,
+      patchedCount ? `patched ${patchedCount}` : null,
+      antibotBytes ? `antibot ${antibotBytes}B` : null,
+      sidecarInfo ? `sidecar :${sidecarInfo.port}` : null,
+      'nginx ✓',
+      siteStatus ? `site ${siteStatus}` : null,
+      `${duration}s`,
+    ].filter(Boolean).join(' · ');
+    emit({ type: 'done', success: true, duration: parseFloat(duration), summary });
+    await writeAudit(null, `Website "${w.name}" redeployed`, 'website-deploy', { duration: `${duration}s`, summary }, { user_id: user.id, username: user.username, ip: '127.0.0.1' });
   } catch (err) {
     log(`✗ ${err.message}`, 'error');
     session.status = 'failed';

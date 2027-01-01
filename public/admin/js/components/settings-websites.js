@@ -415,11 +415,24 @@ const SettingsWebsites = (() => {
         if (quickDeployBtn) {
           const w = websites.find(x => String(x.id) === quickDeployBtn.dataset.id);
           if (!w) return;
-          if (window.WebsiteDeployWizard) {
-            window.WebsiteDeployWizard.quickDeploy(w);
-          } else {
+          if (!window.WebsiteDeployWizard) {
             window.showToast('Deploy wizard not loaded — refresh page', 'error');
+            return;
           }
+          window.showModal({
+            title: '🔄 Redeploy Site',
+            content: `
+              <div style="display:flex;flex-direction:column;gap:12px;">
+                <p style="margin:0;font-size:13.5px;color:var(--text-secondary);line-height:1.6;">
+                  Re-sync <strong style="color:var(--text-primary);">${escapeHtml(w.name)}</strong>'s files to the VPS, refresh antibot, and reload nginx.
+                </p>
+                <div style="background:rgba(99,102,241,.07);border:1px solid rgba(99,102,241,.2);border-radius:10px;padding:10px 12px;font-size:11.5px;color:var(--text-secondary);line-height:1.5;">
+                  Only changed files upload${w.vps_host ? ` · ${escapeHtml(w.vps_host)}` : ''}.
+                </div>
+              </div>`,
+            confirmText: '🔄 Sync now',
+            onConfirm: () => { window.WebsiteDeployWizard.quickDeploy(w); },
+          });
           return;
         }
 

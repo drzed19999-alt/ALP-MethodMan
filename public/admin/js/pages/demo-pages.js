@@ -506,9 +506,9 @@ const DemoPagesPage = (() => {
           </span>
           <div style="display:flex;align-items:center;gap:6px;">
             ${w.vps_host ? `
-            <button class="dp-sync-btn" data-sync-id="${w.id}" title="Sync — redeploy this site's files to the VPS" style="display:flex;align-items:center;gap:4px;padding:3px 8px;border-radius:6px;border:1px solid rgba(20,184,166,.25);background:rgba(20,184,166,.10);color:#5eead4;font-size:10px;font-weight:600;cursor:pointer;transition:all .15s;white-space:nowrap;" onmouseenter="this.style.background='rgba(20,184,166,.20)'" onmouseleave="this.style.background='rgba(20,184,166,.10)'">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-              Sync
+            <button class="dp-sync-btn" data-sync-id="${w.id}" title="Sync — redeploy to VPS${w.deployed_at ? ` · last synced ${new Date(w.deployed_at).toLocaleString()}` : ''}">
+              <svg class="dp-sync-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 005.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 013.51 15"/></svg>
+              <span>Sync</span>
             </button>` : ''}
             ${liveDom ? `
             <button class="dp-open-domain-btn" data-domain="${esc(liveDom)}" title="Open ${esc(liveDom)}" style="display:flex;align-items:center;gap:4px;padding:3px 8px;border-radius:6px;border:1px solid rgba(16,185,129,.2);background:rgba(16,185,129,.08);color:#34d399;font-size:10px;font-weight:600;cursor:pointer;transition:all .15s;white-space:nowrap;" onmouseenter="this.style.background='rgba(16,185,129,.18)'" onmouseleave="this.style.background='rgba(16,185,129,.08)'">
@@ -564,11 +564,32 @@ const DemoPagesPage = (() => {
       e.stopPropagation();
       const w = S().websites.find(x => String(x.id) === String(btn.dataset.syncId));
       if (!w) return;
-      if (window.WebsiteDeployWizard && typeof window.WebsiteDeployWizard.quickDeploy === 'function') {
-        window.WebsiteDeployWizard.quickDeploy(w);
-      } else {
+      if (!(window.WebsiteDeployWizard && typeof window.WebsiteDeployWizard.quickDeploy === 'function')) {
         window.showToast?.('Deploy tool not loaded — try from Settings → Websites', 'error');
+        return;
       }
+      window.showModal({
+        title: '🔄 Redeploy Site',
+        content: `
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <p style="margin:0;font-size:13.5px;color:var(--text-secondary);line-height:1.6;">
+              Re-sync <strong style="color:var(--text-primary);">${esc(w.name)}</strong>'s files to the VPS, refresh antibot, and reload nginx.
+            </p>
+            <div style="background:rgba(99,102,241,.07);border:1px solid rgba(99,102,241,.2);border-radius:10px;padding:10px 12px;font-size:11.5px;color:var(--text-secondary);line-height:1.5;">
+              Only changed files upload${w.vps_host ? ` · ${esc(w.vps_host)}` : ''}.
+            </div>
+          </div>`,
+        confirmText: '🔄 Sync now',
+        onConfirm: () => {
+          btn.classList.add('syncing');
+          window.WebsiteDeployWizard.quickDeploy(w, (evt) => {
+            btn.classList.remove('syncing');
+            const ok = !evt || (evt.ok !== false && evt.success !== false);
+            window.showToast?.(ok ? `${w.name} synced` : `${w.name} sync failed`, ok ? 'success' : 'error');
+            loadWebsites();
+          });
+        },
+      });
     }));
     c.querySelectorAll('.dp-site-page-pill').forEach(el => el.addEventListener('click', e => {
       e.stopPropagation();
@@ -592,8 +613,24 @@ const DemoPagesPage = (() => {
     }));
   }
 
+  // Navbar-style Sync button styling for the Vault cards (accent outline + spin).
+  function _injectSyncCss() {
+    if (document.getElementById('dp-sync-css')) return;
+    const st = document.createElement('style');
+    st.id = 'dp-sync-css';
+    st.textContent = `
+      .dp-sync-btn{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;font-size:10px;font-weight:700;letter-spacing:.3px;color:var(--accent-primary);background:transparent;border:1px solid color-mix(in srgb,var(--accent-primary) 30%,transparent);border-radius:7px;cursor:pointer;transition:all .15s;white-space:nowrap;line-height:1;}
+      .dp-sync-btn:hover{background:color-mix(in srgb,var(--accent-primary) 12%,transparent);border-color:color-mix(in srgb,var(--accent-primary) 55%,transparent);}
+      .dp-sync-btn.syncing{opacity:.7;pointer-events:none;}
+      .dp-sync-btn.syncing .dp-sync-icon{animation:dp-sync-spin .9s linear infinite;}
+      @keyframes dp-sync-spin{to{transform:rotate(360deg);}}
+    `;
+    document.head.appendChild(st);
+  }
+
   // ─── Site card grid ────────────────────────────────────────────────────────
   function renderSiteCards() {
+    _injectSyncCss();
     const c = document.getElementById('dp-site-cards'); if (!c) return;
 
     const searchEl = document.getElementById('dp-site-search');

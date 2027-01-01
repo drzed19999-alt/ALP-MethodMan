@@ -132,6 +132,7 @@ window.AlpTerminal = (function () {
     let   stepsEl    = root.querySelector('.alp-term-steps');
 
     const rawLines = [];
+    const _stepStart = {};
     let _startedAt = null;
     let _timerId   = null;
     let _copyTimeout = null;
@@ -270,11 +271,22 @@ window.AlpTerminal = (function () {
         el = tmp.firstElementChild;
         container.appendChild(el);
       } else {
+        // Only overwrite the label when one is actually provided — status-only
+        // updates (e.g. 'done') must not clobber the real label with the id.
         if (label) {
           const lbl = el.querySelector('.alp-term-step-label');
           if (lbl) lbl.textContent = String(label);
         }
         if (state) setStep(id, state);
+      }
+      // Per-step timing: stamp the start when it begins running, append the
+      // elapsed seconds to the label when it reaches a terminal state.
+      if (state === 'running' && _stepStart[id] == null) _stepStart[id] = Date.now();
+      if ((state === 'done' || state === 'error' || state === 'warn') && _stepStart[id] != null) {
+        const secs = ((Date.now() - _stepStart[id]) / 1000).toFixed(1);
+        const lbl = el.querySelector('.alp-term-step-label');
+        if (lbl && !/ · [\d.]+s$/.test(lbl.textContent)) lbl.textContent = `${lbl.textContent} · ${secs}s`;
+        _stepStart[id] = null;
       }
     }
 
@@ -619,7 +631,7 @@ window.AlpTerminal = (function () {
         term.log(text, evt.level ? { level: evt.level } : undefined);
       } else if (evt.type === 'step') {
         const stepState = evt.state || evt.status || 'running';
-        if (evt.id != null) term.upsertStep(evt.id, evt.label || String(evt.id), stepState);
+        if (evt.id != null) term.upsertStep(evt.id, evt.label, stepState);
         if (evt.label && stepState === 'running') term.log(`── ${evt.label} ──`, { level: 'cmd' });
       } else if (evt.type === 'restarting') {
         restarting = true;

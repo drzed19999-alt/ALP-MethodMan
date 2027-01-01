@@ -720,7 +720,7 @@ window.WebsiteDeployWizard = (function () {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  async function quickDeploy(website) {
+  async function quickDeploy(website, onDone) {
     if (window.AlpTerminal && typeof window.AlpTerminal.streamModal === 'function') {
       try {
         const r = await window.ALPApi._request('POST', `/api/website-deploy/${website.id}/deploy`);
@@ -730,9 +730,11 @@ window.WebsiteDeployWizard = (function () {
           title: `Quick Redeploy — ${website.name}`,
           subtitle: `xPages/${website.demo_slug || website.name}`,
           lockWhileRunning: true,
+          onDone: typeof onDone === 'function' ? onDone : undefined,
         });
       } catch (e) {
         window.showToast('Redeploy failed: ' + e.message, 'error');
+        if (typeof onDone === 'function') onDone({ ok: false, error: e.message });
       }
       return;
     }
