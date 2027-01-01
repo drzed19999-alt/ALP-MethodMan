@@ -89,8 +89,19 @@ const SettingsWebsites = (() => {
               <div class="website-logo-wrap">${logoHtml}</div>
               <div class="website-info">
                 <div class="website-name" title="${escapeHtml(w.name)}">${escapeHtml(w.name)}</div>
-                ${w.managed_domain ? `
-                  <div class="website-domain" title="${escapeHtml(w.managed_domain)}" style="font-size:10px;">🟢 ${escapeHtml(w.managed_domain)}</div>` : ''}
+                ${(() => {
+                  const list = (Array.isArray(w.managed_domains) && w.managed_domains.length)
+                    ? w.managed_domains
+                    : (w.managed_domain ? [{ domain: w.managed_domain, live: true, up: 1, flagged: w.domain_flagged }] : []);
+                  if (!list.length) return '';
+                  const glyph = (d) => d.flagged ? '🔴' : (d.live ? (d.up === 0 ? '🔴' : '🟢') : '🟡');
+                  const shown = list.slice(0, 3);
+                  const extra = list.length - shown.length;
+                  return `<div class="website-domains" style="display:flex;flex-direction:column;gap:2px;margin-top:2px;">
+                    ${shown.map(d => `<div class="website-domain" title="${escapeHtml(d.domain)}${d.live ? '' : ' (' + escapeHtml(d.status || 'provisioning') + ')'}" style="font-size:10px;">${glyph(d)} ${escapeHtml(d.domain)}</div>`).join('')}
+                    ${extra > 0 ? `<div class="website-domain" style="font-size:10px;color:var(--text-muted);" title="${escapeHtml(list.slice(3).map(d => d.domain).join(', '))}">+${extra} more</div>` : ''}
+                  </div>`;
+                })()}
                 ${w.demo_slug ? `
                   <a href="/demo/${escapeHtml(w.demo_slug)}" target="_blank" class="website-slug-badge" title="Open demo page">
                     <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>

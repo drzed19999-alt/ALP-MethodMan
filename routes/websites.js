@@ -329,8 +329,32 @@ router.get('/', async (req, res) => {
     }
     const nowHour = new Date().getUTCHours();
 
+    // All managed domains per site, so the card can show every attached domain
+    // (not just the first live one). wIds are DB integers — safe to inline.
+    const wIds = websites.map(w => Number(w.id)).filter(Number.isFinite);
+    const domainsByWebsite = {};
+    if (wIds.length) {
+      const dRows = await db.all(
+        `SELECT website_id, domain, status, uptime_ok, flagged
+           FROM domains
+          WHERE website_id IN (${wIds.join(',')})
+          ORDER BY (status = 'live') DESC, domain ASC`
+      );
+      for (const d of dRows) {
+        if (!domainsByWebsite[d.website_id]) domainsByWebsite[d.website_id] = [];
+        domainsByWebsite[d.website_id].push({
+          domain:  d.domain,
+          status:  d.status,
+          live:    d.status === 'live' || d.status === 'ssl_issued',
+          up:      d.uptime_ok,
+          flagged: !!d.flagged,
+        });
+      }
+    }
+
     websites.forEach(w => {
       w.pages = pages.filter(p => p.website_id === w.id);
+      w.managed_domains = domainsByWebsite[w.id] || [];
       const hourly = sparkMap[w.id] || {};
       w.spark = [];
       for (let i = 0; i < 24; i++) {
